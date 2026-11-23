@@ -15,7 +15,7 @@ import org.junit.Test
 /**
  * 逐字节比对 Kotlin 实现与厂家 demo（blufi.js）的参考帧。
  *
- * 参考帧由 wanchun-ble-prov/tool/ref_frames.js 生成（固定 DH 私钥 + 固定设备公钥），
+ * 参考帧由 tools/legacy-flutter/ref_frames.js 生成（固定 DH 私钥 + 固定设备公钥），
  * 任何一处帧头、CRC、分片或加密不一致，这里都会失败。
  */
 class BlufiProtocolTest {

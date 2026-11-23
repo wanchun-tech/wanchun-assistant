@@ -57,7 +57,7 @@ USB 连接可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，这�
 - 手机与设备保持在 3 米内，中间别隔承重墙。
 - 某台一直扫不到，长按它的配网键 3 秒让它重新进入配网模式。
 
-配网协议（帧格式、CRC、DH 协商、AES-OFB）与万椿小程序 / 原 `wanchun-ble-prov` 实现逐字节一致，仓库内用厂家参考帧做了单元测试；换手机或换固件后建议先拿一台现场验证。
+配网协议（帧格式、CRC、DH 协商、AES-OFB）与原万椿配网 App 逐字节一致，仓库内用厂家参考帧做了单元测试；移植前的 Dart 参考实现和生成脚本存档在 `batch-scanner/tools/legacy-flutter/`。换手机或换固件后建议先拿一台现场验证。
 
 ## 安装
 
@@ -76,9 +76,10 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 ├─ 使用说明.md                面向登记人员的电脑网页版操作手册
 ├─ 启动扫码.cmd 等            Windows 一键启动 / 无线调试脚本
 ├─ batch-scanner/            Android App（Kotlin Multiplatform + Compose）
-│  ├─ androidApp/…/prov/     批量配网：Blufi 协议、GATT 会话、扫描、内置清单、记录
+│  ├─ androidApp/…/prov/     批量配网：Blufi 协议、GATT 会话、扫描、WiFi 点选、内置清单、记录
 │  ├─ androidApp/…/         批量入库：扫码、XLSX 读写、离线保存、分享导出
-│  └─ shared/               共用模型与设备 ID 提取
+│  ├─ shared/               共用模型与设备 ID 提取
+│  └─ tools/legacy-flutter/  移植前的 Dart 参考实现与参考帧/清单生成脚本
 └─ docs/images/             README 截图
 ```
 

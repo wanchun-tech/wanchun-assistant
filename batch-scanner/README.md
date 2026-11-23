@@ -33,7 +33,7 @@ App 底部两个页签：**批量入库**（本文档）和 **批量配网**（�
 
 「记录」页保存每台的配网结果（时间 / 位置 / 编码 / 结果 / 说明 / WiFi），最多 1000 条。
 
-协议实现位于 `androidApp/src/main/java/com/piliang/batch/prov/`（`BlufiProtocol.kt` 编解码 + `BlufiSession.kt` GATT 会话），与原万椿配网 App 逐字节一致，`BlufiProtocolTest` 用厂家参考帧校验。
+协议实现位于 `androidApp/src/main/java/com/piliang/batch/prov/`（`BlufiProtocol.kt` 编解码 + `BlufiSession.kt` GATT 会话），与原万椿配网 App 逐字节一致，`BlufiProtocolTest` 用厂家参考帧校验。移植前的 Dart 源码与参考帧/清单生成脚本存档在 `tools/legacy-flutter/`。
 
 ## 构建
 
