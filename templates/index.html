@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>设备扫码登记</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f4f6f3;--paper:#fff;--ink:#19372b;--muted:#66776d;--line:#dce5dd;--accent:#24634b;--bad:#a33224}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}main{max-width:1050px;margin:auto;padding:32px 20px 50px}header{display:flex;justify-content:space-between;gap:20px;align-items:center;margin-bottom:24px}h1{font-size:30px;letter-spacing:-1px;margin:0}h2{font-size:20px;margin:0 0 14px}.eyebrow{font-size:12px;letter-spacing:3px;color:var(--muted)}p{margin:8px 0}.muted{color:var(--muted);font-size:14px}.layout{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}.card{padding:25px;background:var(--paper);border:1px solid var(--line);border-radius:20px;margin-bottom:20px}.count{font-size:32px;font-weight:700}.pill{border:1px solid var(--line);border-radius:14px;padding:8px 18px;white-space:nowrap}.capture{display:block;padding:28px 12px;text-align:center;border:2px dashed var(--accent);border-radius:14px;cursor:pointer;background:var(--bg);margin:12px 0 18px}.capture strong{display:block;font-size:21px}.capture span{font-size:13px;color:var(--muted)}input,textarea,select,button,.button{font:inherit;max-width:100%}input,textarea,select{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink)}textarea{resize:vertical}label.field{display:block;margin:14px 0 6px;font-size:14px;font-weight:600}button,.button{display:inline-block;border:0;border-radius:10px;padding:12px 18px;cursor:pointer;background:var(--accent);color:#fff;text-decoration:none;text-align:center}button:disabled{opacity:.55;cursor:wait}.wide{width:100%;margin-top:18px}.secondary{background:var(--bg);color:var(--ink);border:1px solid var(--line)}.notice{padding:13px 15px;border-radius:10px;background:var(--bg);font-size:14px;overflow-wrap:anywhere}.notice.error{color:var(--bad)}.notice.success{color:var(--accent)}#message:empty{display:none}#message{margin:14px 0}.qr{display:block;width:190px;height:190px;max-width:100%;margin:8px auto;background:white}.url{display:block;overflow-wrap:anywhere;color:var(--accent);font-size:13px}.record{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.record strong{display:block}.record small{color:var(--muted)}.records{max-height:420px;overflow:auto}.actions{display:flex;gap:10px;flex-wrap:wrap}details summary{cursor:pointer;color:var(--muted)}#raw{font-size:13px}#picker{margin:12px 0}footer{font-size:12px;color:var(--muted);padding:0 4px} [hidden]{display:none!important}
+    @media(max-width:680px){main{padding:20px 14px}.layout{grid-template-columns:1fr}.card{padding:20px;border-radius:16px}h1{font-size:25px}.pill{padding:6px 12px}.count{font-size:26px}header{gap:8px}.desktop-entry{order:3}}
+    @media(prefers-color-scheme:dark){:root{--bg:#141e19;--paper:#1e2b24;--ink:#e1ece5;--muted:#a2b2a8;--line:#35493b;--accent:#74bd98;--bad:#ffab9c}button,.button{color:#12281b}.qr{border:8px solid white}}
+    .camera-view{position:relative;margin:10px 0 0;background:#111;border-radius:14px;overflow:hidden;aspect-ratio:4/3}.camera-view video{display:block;width:100%;height:100%;object-fit:contain}.camera-frame{pointer-events:none;position:absolute;inset:15%;border:2px solid #fff;border-radius:16px;opacity:.7}#cameraHint{position:absolute;bottom:0;left:0;right:0;margin:0;padding:8px 12px;background:#000a;color:#fff;font-size:12px;line-height:1.5;pointer-events:none}#stopCamera{position:absolute;top:8px;right:8px;padding:5px 10px;font-size:12px;background:#0009;color:#fff;border:1px solid #ffffff70}#entry>label.field{margin:8px 0 4px}#device{padding:9px 12px}#save{margin-top:8px;min-height:48px;font-weight:600}.extra-options,.photo-options{margin-top:12px}.extra-options .field{margin-top:10px}.capture{padding:12px}.capture strong{font-size:16px}
+  </style>
+</head>
+<body>
+<main>
+  <header><div><div class="eyebrow">设备台账 · USB / 局域网同步</div><h1>扫一下，填入下一床。</h1></div><div class="pill"><span class="count" id="count">0</span> <span class="muted">台已登记</span></div></header>
+  <div class="layout">
+    <section class="card">
+      <h2>① 识别设备二维码</h2>
+      <p class="muted">选择登记表，按房间或床位顺序填写下一行空白的设备编码。</p>
+      <label class="field" for="tableSelect">当前登记表 · 可切换</label><select id="tableSelect" aria-label="切换登记表格" disabled><option value="{{ target }}">{{ target }}</option></select>
+      <div class="notice" id="nextSlot" role="status" aria-live="polite">正在读取下一床位…</div>
+      <button type="button" class="wide" id="startCamera">打开摄像头直接扫码</button>
+      <div id="cameraPanel" hidden>
+        <div class="camera-view">
+          <video id="cameraVideo" autoplay playsinline muted></video><div class="camera-frame"></div>
+          <button type="button" id="stopCamera">关闭摄像头</button>
+          <p id="cameraHint" role="status" aria-live="polite">将设备二维码完整放入画面，系统自动识别。</p>
+        </div>
+      </div>
+      <form id="entry">
+        <div id="picker" hidden><label class="field" for="choices">有多个二维码，请选择</label><select id="choices"></select></div>
+        <label class="field" for="device">设备 ID · 核对后确认</label><input id="device" required maxlength="2048" placeholder="扫码后显示，也可手动输入" autocomplete="off">
+        <button class="wide" id="save" type="submit" disabled>正在读取床位…</button>
+        <details class="extra-options"><summary>备注与二维码原文（选填）</summary>
+          <label class="field" for="note">备注</label><input id="note" maxlength="2000" placeholder="例如：安装位置" autocomplete="off">
+          <label class="field" for="raw">二维码原文</label><textarea id="raw" rows="3" maxlength="16000"></textarea>
+        </details>
+      </form>
+      <div id="message" class="notice" role="status" aria-live="polite"></div>
+      <details class="photo-options"><summary>拍照 / 相册识别（备用）</summary>
+        <label class="capture" for="photo"><strong id="captureText">也可以拍照识别</strong><span>无法实时扫码时使用 · 支持选择照片</span></label>
+        <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+        <div class="actions"><button type="button" class="secondary" id="choosePhoto">从相册选照片</button></div>
+        <input id="album" type="file" accept="image/*" hidden>
+      </details>
+      <p class="muted">二维码若包含网址或 JSON，会尝试提取 id、deviceId、sn；保存前请核对。普通文本会完整作为 ID。</p>
+    </section>
+    <div>
+      <section class="card"><h2>电脑上的 Excel</h2><p id="targetName" style="overflow-wrap:anywhere">{{ target }}</p><div id="sync" class="notice">正在连接电脑…</div><div class="actions" style="margin-top:16px"><a class="button secondary" href="/export.xlsx">下载当前表格</a><a class="button secondary" href="/summary.xlsx">下载设备汇总表</a><button type="button" class="secondary" id="refresh">刷新</button></div><p class="muted">请先保存并关闭 WPS / Excel 原表。每次确认仅填写对应房间或床位的设备编码。切换表格会清空待确认的扫码结果；各表的填写进度分别保留。设备汇总表汇总本目录所有设备表的房间、床位与设备编码（含待同步记录），只读生成，不改动原表。</p></section>
+      <section class="card"><h2>最近登记</h2><input id="search" placeholder="搜索设备 ID / 备注" aria-label="搜索记录"><div id="records" class="records"><p class="muted">正在读取记录…</p></div></section>
+      <section class="card desktop-entry"><details id="entryDetails"><summary>手机连接入口 / 使用说明</summary><p class="muted">USB 连接时使用手机已打开的 127.0.0.1 页面，可以直接调用摄像头。Wi-Fi 连接可扫描下方入口；普通局域网 HTTP 地址仅支持拍照上传。</p><img class="qr" src="/entry-qr.png" alt="手机打开扫码登记页面的二维码"><a class="url" href="{{ lan_url }}">{{ lan_url }}</a><p class="muted">实时扫码会将画面定时发送到这台电脑识别，识别成功后暂停，确认登记后继续。请允许浏览器使用摄像头，并保持 USB 连接和电脑程序运行。</p></details></section>
+    </div>
+  </div>
+  <footer>数据保存在本机 data 文件夹。请勿删除；入口链接仅分享给登记人员。</footer>
+</main>
+<script>
+  const $=id=>document.getElementById(id);
+  let entries=[], decoded=[], busy=false, loading=false, placement=null, ready=false;
+  const camera={stream:null,timer:null,version:0,controller:null,lastSavedRaw:''};
+  let currentFile=$('targetName').textContent, tablesSignature='', tablePickerOpen=false;
+  let contextVersion=0, refreshAgain=false, recordsSignature='';
+  // 登录后清理地址栏中的访问密钥，后续通过同源 HttpOnly Cookie 访问。
+  history.replaceState(null,'','/');
+  if(!/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) $('entryDetails').open=true;
+  function message(text,type=''){ $('message').textContent=text; $('message').className='notice '+type; }
+  function slotLabel(slot){return `${slot.room} 房间`+(slot.bed?` · ${slot.bed} 号床`:'');}
+  function clearPending(){
+    // 切表仅取消旧识别请求，保留摄像头预览与已取得的权限。
+    camera.version++;clearTimeout(camera.timer);camera.controller?.abort();camera.controller=null;
+    $('device').value='';$('raw').value='';$('note').value='';$('picker').hidden=true;decoded=[];camera.lastSavedRaw='';
+    if(camera.stream){
+      $('cameraHint').textContent='正在切换登记位置，稍后继续扫码…';
+      const version=camera.version;camera.timer=setTimeout(()=>scanFrame(version),300);
+    }
+  }
+  function showTables(names){
+    const signature=JSON.stringify(names);
+    if(!tablePickerOpen&&signature!==tablesSignature){
+      $('tableSelect').replaceChildren();for(const name of names){const option=document.createElement('option');option.value=name;option.textContent=name;$('tableSelect').append(option);}tablesSignature=signature;
+    }
+    if(!tablePickerOpen&&$('tableSelect').value!==currentFile)$('tableSelect').value=currentFile;
+    $('targetName').textContent=currentFile;
+  }
+  function showPlacement(){
+    const slot=placement?.next;
+    if(placement?.mode==='beds'){
+      const unit=placement.has_beds===false?'房间':'床位';
+      $('nextSlot').textContent=slot?`本次填写：${slotLabel(slot)}（Excel 第 ${slot.row} 行）。剩余 ${placement.remaining} 个空${unit}。`:`全部${unit}已登记完成。`;
+      $('save').textContent=slot?`确认填入 ${slotLabel(slot)}`:`所有${unit}已填满`;
+    }else{
+      $('nextSlot').textContent=placement?.message||'按设备记录表顺序登记';
+      $('save').textContent='确认登记';
+    }
+    $('save').disabled=busy||!ready||placement?.mode==='error'||(placement?.mode==='beds'&&!slot);
+    $('tableSelect').disabled=busy||!ready;
+  }
+  async function api(url,options={}){
+    options.headers={...options.headers,'X-Scanner-Request':'1'};
+    const response=await fetch(url,options);
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error||'操作失败，请重试');
+    return data;
+  }
+  function draw(){
+    const term=$('search').value.trim().toLowerCase();
+    const signature=JSON.stringify([term,entries]);if(signature===recordsSignature)return;recordsSignature=signature;
+    const visible=entries.filter(r=>(r.device_id+' '+r.note+' '+(r.room||'')+' '+(r.bed||'')).toLowerCase().includes(term));
+    $('records').replaceChildren();
+    for(const row of visible){
+      const div=document.createElement('div'); div.className='record';
+      const strong=document.createElement('strong');strong.textContent=row.device_id;
+      const small=document.createElement('small');small.textContent=(row.room?slotLabel(row)+' · ':'')+row.created_at.replace('T',' ') +(row.note?' · '+row.note:'');
+      div.append(strong,small);$('records').append(div);
+    }
+    if(!visible.length){const p=document.createElement('p');p.className='muted';p.textContent=term?'没有匹配的设备':'还没有记录，拍摄第一台设备开始登记。';$('records').append(p);}
+  }
+  async function refresh(){
+    if(busy)return;
+    if(loading){refreshAgain=true;return;}
+    const version=contextVersion;
+    loading=true;showPlacement();
+    try{const data=await api('/api/status');
+      if(version!==contextVersion)return;
+      if(data.current_file&&data.current_file!==currentFile){clearPending();currentFile=data.current_file;message('当前登记表已切换，请核对新表的房间位置后重新扫码。');}
+      showTables(data.tables||[currentFile]);entries=data.records;placement=data.placement;ready=true;$('count').textContent=data.count;$('sync').textContent=data.sync.message;draw();}
+    catch(error){if(version===contextVersion){ready=false;$('sync').textContent='连接电脑失败：'+error.message+'。请检查 USB 数据线或 Wi-Fi，以及电脑程序是否仍在运行。';}}
+    finally{loading=false;showPlacement();if(refreshAgain){refreshAgain=false;await refresh();}}
+  }
+  $('tableSelect').onpointerdown=()=>{tablePickerOpen=true;};
+  $('tableSelect').onfocus=()=>{tablePickerOpen=true;};
+  $('tableSelect').onblur=()=>{tablePickerOpen=false;};
+  $('tableSelect').onchange=async()=>{
+    tablePickerOpen=false;
+    if(busy){$('tableSelect').value=currentFile;return;}
+    const name=$('tableSelect').value;if(name===currentFile)return;
+    contextVersion++;
+    clearPending();busy=true;ready=false;showPlacement();
+    try{const data=await api('/api/tables/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,current_file:currentFile})});currentFile=data.current_file;message(data.message+'，请核对房间后开始扫码。','success');}
+    catch(error){message(error.message,'error');}
+    finally{busy=false;await refresh();if(camera.stream)$('cameraHint').textContent='表格已更新，请核对当前房间后继续扫码。';}
+  };
+  function pick(){const result=decoded[Number($('choices').value)||0];if(result){$('device').value=result.device_id;$('raw').value=result.raw;}}
+  function acceptResults(results){
+    decoded=results;$('choices').replaceChildren();
+    decoded.forEach((r,i)=>{const o=document.createElement('option');o.value=i;o.textContent=r.device_id;$('choices').append(o);});
+    $('picker').hidden=decoded.length<2;pick();
+  }
+  function stopCamera(){
+    camera.version++;clearTimeout(camera.timer);camera.controller?.abort();camera.controller=null;
+    camera.stream?.getTracks().forEach(track=>track.stop());camera.stream=null;
+    $('cameraVideo').srcObject=null;$('cameraPanel').hidden=true;
+    $('startCamera').hidden=false;$('startCamera').disabled=false;
+  }
+  async function scanFrame(version){
+    if(version!==camera.version||!camera.stream)return;
+    try{
+      if(busy||!ready||$('device').value.trim()||document.hidden)return;
+      if(placement?.mode==='beds'&&!placement.next){$('cameraHint').textContent='所有床位已登记完成。';return;}
+      const video=$('cameraVideo');if(video.readyState<2||!video.videoWidth)return;
+      const canvas=document.createElement('canvas');const ratio=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
+      canvas.width=Math.round(video.videoWidth*ratio);canvas.height=Math.round(video.videoHeight*ratio);
+      canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.80));
+      if(!blob||version!==camera.version)return;
+      const form=new FormData();form.append('photo',blob,'camera-frame.jpg');form.append('live','1');
+      const controller=new AbortController();camera.controller=controller;
+      const timeout=setTimeout(()=>controller.abort(),10000);
+      let response,data;
+      try{
+        response=await fetch('/api/decode',{method:'POST',headers:{'X-Scanner-Request':'1'},body:form,signal:controller.signal});
+        if(response.status===422){$('cameraHint').textContent='正在扫码，请保持二维码清晰、完整，避免反光。';return;}
+        data=await response.json();
+      }finally{clearTimeout(timeout);if(camera.controller===controller)camera.controller=null;}
+      if(version!==camera.version||busy||$('device').value.trim())return;
+      if(!response.ok)throw new Error(data.error||'暂时无法识别画面');
+      const fresh=data.results.filter(result=>result.raw!==camera.lastSavedRaw);
+      if(!fresh.length){$('cameraHint').textContent='这个二维码刚刚登记过，请对准下一台设备。';return;}
+      acceptResults(fresh);$('cameraHint').textContent='已识别，扫码已暂停。请核对下方 ID 并确认填入，之后会自动继续。';
+      message('识别成功，请核对设备 ID 和床位，再点击确认。','success');
+      if(navigator.vibrate)navigator.vibrate(70);
+    }catch(error){
+      if(version===camera.version)$('cameraHint').textContent=error.name==='AbortError'?'识别超时，正在重试，请检查 USB 连接。':'识别暂未成功：'+error.message+'。正在重试。';
+    }finally{
+      if(version===camera.version&&camera.stream)camera.timer=setTimeout(()=>scanFrame(version),300);
+    }
+  }
+  async function startCamera(){
+    if($('startCamera').disabled)return;
+    stopCamera();
+    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+      message('这个地址无法直接调用摄像头。请保持 USB 连接，使用手机上的 http://127.0.0.1:${location.port} 页面；也可以继续拍照识别。','error');return;
+    }
+    const version=camera.version;$('startCamera').disabled=true;message('请在浏览器提示中允许使用摄像头。');
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+      if(version!==camera.version){stream.getTracks().forEach(track=>track.stop());return;}
+      camera.stream=stream;$('cameraVideo').srcObject=stream;$('cameraPanel').hidden=false;
+      await $('cameraVideo').play();if(version!==camera.version)return;
+      $('startCamera').hidden=true;$('startCamera').disabled=false;
+      $('cameraHint').textContent=$('device').value.trim()?'已有设备 ID 待确认，确认登记后自动继续扫码。':'将设备二维码完整放入画面，系统自动识别。';
+      message('摄像头已开启，识别后请确认填入对应床位。','success');scanFrame(version);
+    }catch(error){
+      if(version!==camera.version)return;stopCamera();
+      const reason=error.name==='NotAllowedError'?'摄像头权限未开启，请在浏览器的网站权限中允许使用摄像头后重试。':error.name==='NotReadableError'?'摄像头被其他应用占用，请关闭相机或其他扫码应用后重试。':error.name==='NotFoundError'?'没有找到可用摄像头，请检查设备。':'摄像头启动失败，请使用手机系统浏览器重试，或使用拍照识别。';
+      message(reason,'error');
+    }
+  }
+  $('startCamera').onclick=startCamera;$('stopCamera').onclick=stopCamera;
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
+  window.addEventListener('pagehide',stopCamera);
+  async function readPhoto(input){
+    if(!input.files[0]||busy)return;
+    stopCamera();
+    busy=true;$('save').disabled=true;$('captureText').textContent='正在识别，请稍候…';message('照片正在发送到电脑识别，请保持页面打开。');
+    try{
+      const form=new FormData();form.append('photo',input.files[0]);
+      const data=await api('/api/decode',{method:'POST',body:form});acceptResults(data.results);
+      message('识别成功，请核对设备 ID，再点“确认登记”。','success');
+    }catch(error){message(error.message,'error');}
+    finally{busy=false;showPlacement();$('captureText').textContent='也可以拍照识别';input.value='';}
+  }
+  $('choosePhoto').onclick=()=>$('album').click();
+  $('photo').onchange=()=>readPhoto($('photo'));$('album').onchange=()=>readPhoto($('album'));$('choices').onchange=pick;
+  $('entry').onsubmit=async event=>{
+    event.preventDefault();if(busy||!ready)return;busy=true;$('save').disabled=true;
+    try{
+      const savedRaw=$('raw').value.trim()||$('device').value.trim();
+      const data=await api('/api/records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:$('device').value,raw:$('raw').value,note:$('note').value,slot_key:placement?.next?.key,target_file:currentFile})});
+      camera.lastSavedRaw=savedRaw;
+      message(data.message+'。'+data.sync.message,'success');$('device').value='';$('raw').value='';$('note').value='';$('picker').hidden=true;
+      if(camera.stream)$('cameraHint').textContent='已登记，请对准下一台设备，继续自动扫码。';
+      if(navigator.vibrate)navigator.vibrate(100);
+    }catch(error){message(error.message,'error');}
+    finally{busy=false;await refresh();showPlacement();}
+  };
+  $('refresh').onclick=refresh;$('search').oninput=draw;
+  refresh();setInterval(refresh,5000);
+</script>
+</body>
+</html>
