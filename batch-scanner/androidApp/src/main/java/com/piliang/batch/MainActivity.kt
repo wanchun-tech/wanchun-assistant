@@ -19,16 +19,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,7 +43,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -64,6 +72,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.FileProvider
+import com.piliang.batch.prov.ProvisionScreen
+import com.piliang.batch.prov.ProvisionViewModel
 import com.piliang.batch.shared.OfflineSlot
 import com.piliang.batch.shared.label
 import java.io.File
@@ -71,10 +81,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Green = Color(0xFF1F6249)
+internal val Green = Color(0xFF1F6249)
 private val LightBackground = Color(0xFFF3F6F2)
-private val Ink = Color(0xFF173A2D)
-private val ErrorRed = Color(0xFFA23A2C)
+internal val Ink = Color(0xFF173A2D)
+internal val ErrorRed = Color(0xFFA23A2C)
 private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 class MainActivity : ComponentActivity() {
@@ -83,9 +93,46 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             BatchTheme {
-                val vm: OfflineViewModel = viewModel()
-                OfflineBatchScreen(vm)
+                WanchunApp()
             }
+        }
+    }
+}
+
+/**
+ * 万椿设备调试助手：底部两个页签。
+ * 「批量入库」= 扫码填设备编码进 Excel；「批量配网」= 希卡立 X1/L4P 蓝牙写 WiFi。
+ */
+@Composable
+private fun WanchunApp() {
+    val entryViewModel: OfflineViewModel = viewModel()
+    val provisionViewModel: ProvisionViewModel = viewModel()
+    var tab by remember { mutableStateOf(0) }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(Icons.Filled.List, contentDescription = null) },
+                    label = { Text("批量入库") },
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(Icons.Filled.Build, contentDescription = null) },
+                    label = { Text("批量配网") },
+                )
+            }
+        },
+    ) { padding ->
+        Box(
+            Modifier.fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding()),
+        ) {
+            if (tab == 0) OfflineBatchScreen(entryViewModel) else ProvisionScreen(provisionViewModel)
         }
     }
 }
@@ -129,14 +176,14 @@ private fun OfflineBatchScreen(vm: OfflineViewModel) {
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text("批量入库", fontWeight = FontWeight.Bold)
                         Text(
-                            state.current?.name ?: "离线模式 · 手机本地表格",
+                            "万椿设备调试助手 · " + (state.current?.name ?: "离线模式"),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
