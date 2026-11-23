@@ -72,6 +72,9 @@ data class ProvisionUiState(
     val provisionedAt: Map<String, Long> = emptyMap(),
     val history: List<ProvisionRecord> = emptyList(),
     val pendingSingle: ScanEntry? = null,
+    /** 扫描到的 WiFi 名称；非 null 时界面弹出选择框。 */
+    val wifiOptions: List<String>? = null,
+    val wifiScanning: Boolean = false,
 ) {
     /** 扫描列表：清单内的按楼层→房间→床位→型号排，清单外的放最后。 */
     val sortedScanned: List<ScanEntry>
@@ -117,6 +120,7 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = ProvisionPrefs(application)
     private val historyStore = ProvisionHistoryStore(application)
     private val scanner = BleScanner(application)
+    private val wifiScanner = WifiScanner(application)
 
     private val _state = kotlinx.coroutines.flow.MutableStateFlow(
         ProvisionUiState(
@@ -151,6 +155,31 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearWifi() {
         prefs.clearWifi()
         update { it.copy(ssid = "", password = "") }
+    }
+
+    /** 搜索周围 WiFi 名称，成功后由界面弹出列表点选。 */
+    fun scanWifi() {
+        if (_state.value.wifiScanning) return
+        viewModelScope.launch {
+            update { it.copy(wifiScanning = true, error = false) }
+            try {
+                val names = wifiScanner.scan()
+                update { it.copy(wifiScanning = false, wifiOptions = names.takeIf { list -> list.isNotEmpty() }) }
+                if (names.isEmpty()) {
+                    showMessage("没搜到 WiFi：确认系统定位服务已开启、手机 WiFi 已打开；也可以手动输入名称", error = true)
+                }
+            } catch (error: Exception) {
+                update { it.copy(wifiScanning = false) }
+                showMessage(error.message ?: "搜索 WiFi 失败", error = true)
+            }
+        }
+    }
+
+    fun dismissWifiOptions() = update { it.copy(wifiOptions = null) }
+
+    fun pickWifi(name: String) {
+        setSsid(name)
+        update { it.copy(wifiOptions = null) }
     }
 
     fun setListText(value: String) {

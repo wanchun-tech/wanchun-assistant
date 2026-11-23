@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -80,12 +82,27 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
     var showPicker by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
         if (result.values.all { it }) vm.startScan()
         else vm.showMessage("没有蓝牙权限，扫不到设备。请到系统设置里允许「附近的设备」。")
+    }
+
+    val wifiPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        if (result.values.all { it }) vm.scanWifi()
+        else vm.showMessage("没有读取 WiFi 列表的权限，只能手动输入名称")
+    }
+
+    fun searchWifi() {
+        val needed = requiredWifiPermissions().filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isEmpty()) vm.scanWifi() else wifiPermissionLauncher.launch(needed.toTypedArray())
     }
 
     fun scanWithPermission() {
@@ -95,8 +112,17 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
         if (needed.isEmpty()) vm.startScan() else permissionLauncher.launch(needed.toTypedArray())
     }
 
+    // 提示统一用 Snackbar，避免消息卡片被列表挤到屏幕外
+    LaunchedEffect(state.message) {
+        if (state.message.isNotBlank()) {
+            snackbarHostState.showSnackbar(state.message)
+            vm.clearMessage()
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -126,9 +152,11 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
                     ssid = state.ssid,
                     password = state.password,
                     passwordVisible = passwordVisible,
+                    searching = state.wifiScanning,
                     onSsid = vm::setSsid,
                     onPassword = vm::setPassword,
                     onTogglePassword = { passwordVisible = !passwordVisible },
+                    onSearch = ::searchWifi,
                     onClear = vm::clearWifi,
                 )
             }
@@ -169,20 +197,6 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
                     },
                 )
             }
-            if (state.message.isNotBlank()) {
-                item {
-                    Surface(
-                        color = if (state.error) Color(0x1AA23A2C) else Color(0x1A1F6249),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(
-                            state.message,
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            color = if (state.error) ErrorRed else MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-            }
             if (state.log.isNotEmpty()) {
                 item { LogCard(state) }
             }
@@ -213,6 +227,30 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
         )
     }
 
+    state.wifiOptions?.let { names ->
+        AlertDialog(
+            onDismissRequest = vm::dismissWifiOptions,
+            title = { Text("选择 WiFi（${names.size} 个，必须是 2.4G）") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                ) {
+                    items(names, key = { it }) { name ->
+                        Text(
+                            name,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { vm.pickWifi(name) }
+                                .padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::dismissWifiOptions) { Text("手动输入") }
+            },
+        )
+    }
+
     state.pendingSingle?.let { entry ->
         AlertDialog(
             onDismissRequest = vm::cancelSingleConfirm,
@@ -228,6 +266,12 @@ fun ProvisionScreen(vm: ProvisionViewModel) {
             dismissButton = { TextButton(onClick = vm::cancelSingleConfirm) { Text("取消") } },
         )
     }
+}
+
+private fun requiredWifiPermissions(): List<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+} else {
+    listOf(Manifest.permission.ACCESS_FINE_LOCATION)
 }
 
 private fun requiredScanPermissions(): List<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -246,9 +290,11 @@ private fun WifiCard(
     ssid: String,
     password: String,
     passwordVisible: Boolean,
+    searching: Boolean,
     onSsid: (String) -> Unit,
     onPassword: (String) -> Unit,
     onTogglePassword: () -> Unit,
+    onSearch: () -> Unit,
     onClear: () -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -263,6 +309,13 @@ private fun WifiCard(
                 onValueChange = onSsid,
                 label = { Text("WiFi 名称（必须是 2.4G 频段）") },
                 singleLine = true,
+                trailingIcon = {
+                    if (searching) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = onSearch) { Text("搜索") }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(

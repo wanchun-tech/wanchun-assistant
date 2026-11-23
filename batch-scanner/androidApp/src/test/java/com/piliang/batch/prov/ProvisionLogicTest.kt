@@ -62,6 +62,14 @@ class ProvisionLogicTest {
     }
 
     @Test
+    fun sanitizesScannedWifiNames() {
+        val names = WifiScanner.sanitizeWifiNames(
+            listOf("WANCHUN-2.4G", "  WANCHUN-2.4G ", "", null, "<unknown ssid>", "OFFICE-5G", "<Unknown SSID>"),
+        )
+        assertEquals(listOf("OFFICE-5G", "WANCHUN-2.4G"), names)
+    }
+
+    @Test
     fun skips4gModelsAndUnknownNames() {
         assertFalse(isHicarayDevice("X1LTE_S01B06N001"))
         assertFalse(isHicarayDevice("L4PLTE_S02B03N001"))
