@@ -16,12 +16,16 @@ import com.piliang.batch.shared.label
 import com.piliang.batch.shared.withAssignment
 import com.piliang.batch.shared.withoutLastAssignment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class OfflineUiState(
     val tables: List<OfflineTable> = emptyList(),
@@ -44,6 +48,10 @@ class OfflineViewModel(application: Application) : AndroidViewModel(application)
     private val prefs = application.getSharedPreferences("offline_batch", 0)
     private val _state = MutableStateFlow(OfflineUiState())
     val state: StateFlow<OfflineUiState> = _state.asStateFlow()
+
+    /** 导出完成、待调起系统分享面板的文件。 */
+    private val _shareFile = MutableSharedFlow<File>(extraBufferCapacity = 1)
+    val shareFile: SharedFlow<File> = _shareFile.asSharedFlow()
 
     init {
         val tables = store.load()
@@ -192,6 +200,22 @@ class OfflineViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { it.copy(busy = false, message = "已导出 ${table.name}", error = false) }
             } catch (error: Exception) {
                 _state.update { it.copy(busy = false, message = error.message ?: "导出失败", error = true) }
+            }
+        }
+    }
+
+    /** 导出到缓存后调起系统分享面板（微信、邮件、文件管理器等）。 */
+    fun shareTable() {
+        val table = _state.value.current ?: return
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, error = false, message = "") }
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { store.exportToCache(table) }
+                _state.update { it.copy(busy = false, message = "已生成 ${file.name}，选择分享方式", error = false) }
+                _shareFile.emit(file)
+            } catch (error: Exception) {
+                _state.update { it.copy(busy = false, message = error.message ?: "导出失败，请重试", error = true) }
             }
         }
     }

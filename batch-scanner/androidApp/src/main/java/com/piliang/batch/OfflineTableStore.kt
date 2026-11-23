@@ -68,6 +68,16 @@ class OfflineTableStore(private val context: Context) {
         } ?: error("无法创建导出文件")
     }
 
+    /** 导出到缓存目录，供系统分享面板直接发送。 */
+    fun exportToCache(table: OfflineTable): File {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - EXPORT_CACHE_DAYS * 24L * 60 * 60 * 1000
+        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        val file = File(dir, exportFileName(table))
+        file.outputStream().use { output -> XlsxWorkbook.export(source(table), table, output) }
+        return file
+    }
+
     fun delete(table: OfflineTable) {
         source(table).delete()
     }
@@ -83,5 +93,9 @@ class OfflineTableStore(private val context: Context) {
             }
         }
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "批量入库.xlsx"
+    }
+
+    private companion object {
+        const val EXPORT_CACHE_DAYS = 7L
     }
 }

@@ -1,5 +1,8 @@
 package com.piliang.batch
 
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +49,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,13 +57,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.FileProvider
 import com.piliang.batch.shared.OfflineSlot
 import com.piliang.batch.shared.label
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -116,6 +123,10 @@ private fun OfflineBatchScreen(vm: OfflineViewModel) {
     ) { uri ->
         if (uri != null) vm.exportTable(uri)
     }
+    val context = LocalContext.current
+    LaunchedEffect(vm) {
+        vm.shareFile.collect { file -> shareExport(context, file) }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -156,9 +167,9 @@ private fun OfflineBatchScreen(vm: OfflineViewModel) {
                         onSelect = vm::selectTable,
                         onImport = { importLauncher.launch(arrayOf(XLSX_MIME, "application/octet-stream")) },
                         onExport = {
-                            val name = state.current?.name?.substringBeforeLast('.') ?: "批量入库"
-                            exportLauncher.launch("$name-已填写.xlsx")
+                            state.current?.let { exportLauncher.launch(exportFileName(it)) }
                         },
+                        onShare = vm::shareTable,
                         onDelete = { deleteDialog = true },
                     )
                 }
@@ -232,6 +243,22 @@ private fun OfflineBatchScreen(vm: OfflineViewModel) {
     }
 }
 
+/** 调起系统分享面板，把导出的 Excel 直接发给其他应用。 */
+private fun shareExport(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = XLSX_MIME
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, file.name)
+        putExtra(Intent.EXTRA_TITLE, file.name)
+        clipData = ClipData.newRawUri(file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(
+        Intent.createChooser(send, "分享 ${file.name}").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    )
+}
+
 @Composable
 private fun StorageCard(state: OfflineUiState, onImport: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -242,7 +269,7 @@ private fun StorageCard(state: OfflineUiState, onImport: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 Text("${state.tables.size} 张表", style = MaterialTheme.typography.bodySmall)
             }
-            Text("表格与扫码进度保存在手机内，不依赖电脑。需要时导出填好的 Excel。", style = MaterialTheme.typography.bodySmall)
+            Text("表格与扫码进度保存在手机内，不依赖电脑。需要时分享或导出填好的 Excel。", style = MaterialTheme.typography.bodySmall)
             if (state.busy) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -261,6 +288,7 @@ private fun TableCard(
     onSelect: (String) -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -297,15 +325,24 @@ private fun TableCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onImport, enabled = !state.busy, modifier = Modifier.weight(1f)) {
-                    Text("导入表格")
+                    Text("导入")
                 }
-                Button(
+                OutlinedButton(
                     onClick = onExport,
                     enabled = !state.busy && state.current != null,
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Green),
-                ) { Text("导出 Excel") }
+                ) { Text("导出") }
+                Button(
+                    onClick = onShare,
+                    enabled = !state.busy && state.current != null,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+                ) { Text("分享") }
             }
+            Text(
+                "分享直接发送到微信、邮件或文件管理器；导出可自选保存位置。",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "已填写 ${state.filled} / ${state.total}",
@@ -329,14 +366,18 @@ private fun NextSlotCard(state: OfflineUiState) {
         ),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Text("下一录入位置", style = MaterialTheme.typography.labelLarge)
+            Text("下一录入位置", style = MaterialTheme.typography.labelLarge, color = if (next != null) Ink else Color.Unspecified)
             Text(
                 next?.label() ?: "所有位置已填满",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = if (next != null) Green else MaterialTheme.colorScheme.onSurface,
             )
-            Text("剩余 ${state.total - state.filled} 个位置", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "剩余 ${state.total - state.filled} 个位置",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (next != null) Ink else Color.Unspecified,
+            )
         }
     }
 }
@@ -361,7 +402,7 @@ private fun CameraCard(state: OfflineUiState, vm: OfflineViewModel) {
                 !state.cameraEnabled -> Button(
                     onClick = { vm.setCamera(true) },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Green),
+                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
                 ) { Text("打开摄像头") }
                 else -> {
                     CameraPermissionGate(
@@ -436,7 +477,7 @@ private fun ConfirmCard(state: OfflineUiState, vm: OfflineViewModel) {
                 onClick = vm::confirm,
                 enabled = !state.busy && state.scannedId.isNotBlank() && state.next != null,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Green),
+                colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
             ) {
                 if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                 else Text(state.next?.let { "确认填入 ${it.label()}" } ?: "确认录入")
@@ -473,11 +514,14 @@ private fun EmptyState(onImport: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("还没有导入表格", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
-                "在手机上创建表格，或导入已有的 .xlsx。扫码后可导出带设备编码的 Excel。",
+                "在手机上创建表格，或导入已有的 .xlsx。扫码后可分享或导出带设备编码的 Excel。",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(vertical = 10.dp),
             )
-            Button(onClick = onImport, colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+            Button(
+                onClick = onImport,
+                colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+            ) {
                 Text("选择 Excel 表格")
             }
         }
