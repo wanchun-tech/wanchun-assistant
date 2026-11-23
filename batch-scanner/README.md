@@ -1,6 +1,6 @@
 # 批量入库 Android 离线版
 
-安装 [批量入库-离线版.apk](https://github.com/Happier-X/piliang/releases)（在本仓库 Releases 页面下载）后，手机可独立完成选表、扫码、保存进度和导出。支持 Android 8.0 及以上。将 APK 传到手机，从系统文件管理器打开并按系统提示安装。也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装安卓批量入库.cmd」。
+在本仓库 [Releases](https://github.com/Happier-X/piliang/releases) 页面下载 `piliang-offline-v0.3.0.apk`（即「批量入库-离线版」，GitHub 会把中文附件名存为 ASCII，可自行重命名）。手机可独立完成选表、扫码、保存进度和导出，支持 Android 8.0 及以上。将 APK 传到手机，从系统文件管理器打开并按系统提示安装；也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装安卓批量入库.cmd」。
 
 电脑端的使用方法见项目根目录的 [README.md](../README.md)，完整操作手册见 [使用说明.md](../使用说明.md)。
 

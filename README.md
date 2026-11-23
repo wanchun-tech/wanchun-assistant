@@ -53,7 +53,7 @@ USB 连接时可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，�
 
 ## 安卓离线版
 
-安装包在 [Releases](../../releases) 里下载 `批量入库-离线版.apk`，支持 Android 8.0 及以上。
+安装包在 [Releases](../../releases) 里下载 `piliang-offline-v0.3.0.apk`（GitHub 会把中文附件名改成 ASCII，这个就是「批量入库-离线版」安装包，可自行重命名）。支持 Android 8.0 及以上。
 
 1. 把电脑做好的 `.xlsx` 传到手机（USB 复制、微信保存均可）。
 2. 打开 App →「导入」→ 选择表格；可导入多份，在「当前表格」里切换。
