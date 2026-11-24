@@ -1,6 +1,6 @@
 # 万椿设备调试助手 · Android App
 
-在本仓库 [Releases](https://github.com/Happier-X/piliang/releases) 页面下载最新的 `wanchun-assistant-v*.apk`（GitHub 会把中文附件名存为 ASCII，可自行重命名），支持 Android 8.0 及以上。传到手机安装；也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装万椿设备调试助手.cmd」。
+在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 页面下载最新的 `wanchun-assistant-v*.apk`（GitHub 会把中文附件名存为 ASCII，可自行重命名），支持 Android 8.0 及以上。传到手机安装；也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装万椿设备调试助手.cmd」。
 
 App 底部两个页签：**批量入库**（本文档）和 **批量配网**（希卡立 X1 / L4P 蓝牙写 WiFi，见下文）。
 
