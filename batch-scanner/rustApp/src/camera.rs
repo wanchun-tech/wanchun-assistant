@@ -11,6 +11,47 @@ use std::time::{Duration, Instant};
 /// 最近一帧的 RGBA（宽、高、像素），给 UI 画预览用。
 pub static LAST_FRAME: OnceLock<Mutex<Option<(u32, u32, Arc<[u8]>)>>> = OnceLock::new();
 
+/// 实时取景状态：后台线程取帧写这里，UI 用 set_interval 拉取。
+pub struct Preview {
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
+    pub frames: Arc<std::sync::atomic::AtomicU64>,
+    pub latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>>,
+}
+
+static PREVIEW: OnceLock<Mutex<Option<Preview>>> = OnceLock::new();
+
+fn preview_slot() -> &'static Mutex<Option<Preview>> {
+    PREVIEW.get_or_init(|| Mutex::new(None))
+}
+
+/// 正在推帧时返回最新一帧和累计帧数。
+pub fn take_latest() -> Option<(u32, u32, Arc<[u8]>, u64)> {
+    let guard = preview_slot().lock().ok()?;
+    let preview = guard.as_ref()?;
+    let frames = preview
+        .frames
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let latest = preview.latest.lock().ok()?.clone()?;
+    Some((latest.0, latest.1, latest.2, frames))
+}
+
+pub fn is_streaming() -> bool {
+    preview_slot()
+        .lock()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
+pub fn stop_preview() {
+    if let Ok(mut guard) = preview_slot().lock() {
+        if let Some(preview) = guard.take() {
+            preview
+                .stop
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 pub struct GrabResult {
     pub width: u32,
     pub height: u32,
@@ -24,6 +65,13 @@ fn frame_slot() -> &'static Mutex<Option<(u32, u32, Arc<[u8]>)>> {
 
 pub fn last_frame() -> Option<(u32, u32, Arc<[u8]>)> {
     frame_slot().lock().ok().and_then(|slot| slot.clone())
+}
+
+/// 供 UI 定时器把后台线程取到的最新帧放到预览区。
+pub fn set_last_frame(width: u32, height: u32, pixels: Arc<[u8]>) {
+    if let Ok(mut slot) = frame_slot().lock() {
+        *slot = Some((width, height, pixels));
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -319,11 +367,180 @@ mod android {
             })
         }
     }
+
+    pub fn start_preview() -> Result<(), String> {
+        if super::is_streaming() {
+            return Ok(());
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>> = Arc::new(Mutex::new(None));
+        {
+            let mut guard = super::preview_slot()
+                .lock()
+                .map_err(|_| "preview 锁失败".to_owned())?;
+            *guard = Some(super::Preview {
+                stop: stop.clone(),
+                frames: frames.clone(),
+                latest: latest.clone(),
+            });
+        }
+        std::thread::spawn(move || {
+            let result = run_preview(stop, frames, latest);
+            if let Err(error) = result {
+                crate::alog::info("wanchun-cam", &format!("预览线程结束：{error}"));
+            }
+        });
+        Ok(())
+    }
+
+    fn run_preview(
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        frames: Arc<std::sync::atomic::AtomicU64>,
+        latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>>,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        let width = 640i32;
+        let height = 480i32;
+        let need = (width as usize) * (height as usize);
+
+        let mut reader = ImageReader::new(width, height, ImageFormat::YUV_420_888, 3)
+            .map_err(|error| format!("AImageReader 创建失败：{error}"))?;
+        {
+            let counter = frames.clone();
+            let slot = latest.clone();
+            reader
+                .set_image_listener(Box::new(move |reader| {
+                    if let Ok(AcquireResult::Image(mut image)) = reader.acquire_next_image() {
+                        if let Ok(data) = image.plane_data(0) {
+                            if data.len() >= need {
+                                let mut rgba = Vec::with_capacity(need * 4);
+                                for value in &data[..need] {
+                                    rgba.extend_from_slice(&[*value, *value, *value, 255]);
+                                }
+                                if let Ok(mut guard) = slot.lock() {
+                                    *guard = Some((
+                                        width as u32,
+                                        height as u32,
+                                        Arc::from(rgba.into_boxed_slice()),
+                                    ));
+                                }
+                                counter.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }))
+                .map_err(|error| format!("set_image_listener 失败：{error}"))?;
+        }
+
+        let window = reader
+            .window()
+            .map_err(|error| format!("取 ANativeWindow 失败：{error}"))?;
+
+        unsafe {
+            let manager = ACameraManager_create();
+            if manager.is_null() {
+                return Err("ACameraManager_create 返回空".to_owned());
+            }
+            let mut ids: *mut CameraIdList = std::ptr::null_mut();
+            if ACameraManager_getCameraIdList(manager, &mut ids) != 0 || ids.is_null() {
+                ACameraManager_delete(manager);
+                return Err("没有可用相机".to_owned());
+            }
+            let count = (*ids).num_cameras;
+            if count <= 0 {
+                ACameraManager_deleteCameraIdList(ids);
+                ACameraManager_delete(manager);
+                return Err("这台设备没有相机".to_owned());
+            }
+            let camera_id = *(*ids).camera_ids;
+            let device_callbacks = DeviceCallbacks {
+                context: std::ptr::null_mut(),
+                on_disconnected: Some(on_disconnected),
+                on_error: Some(on_error),
+            };
+            let mut device: *mut ACameraDevice = std::ptr::null_mut();
+            let opened = ACameraManager_openCamera(manager, camera_id, &device_callbacks, &mut device);
+            ACameraManager_deleteCameraIdList(ids);
+            if opened != 0 || device.is_null() {
+                ACameraManager_delete(manager);
+                return Err(format!("打开相机失败（status {opened}）"));
+            }
+
+            let mut container: *mut ACaptureSessionOutputContainer = std::ptr::null_mut();
+            ACaptureSessionOutputContainer_create(&mut container);
+            let mut output: *mut ACaptureSessionOutput = std::ptr::null_mut();
+            ACaptureSessionOutput_create(window.ptr().as_ptr().cast(), &mut output);
+            ACaptureSessionOutputContainer_add(container, output);
+            let mut target: *mut ACameraOutputTarget = std::ptr::null_mut();
+            ACameraOutputTarget_create(window.ptr().as_ptr().cast(), &mut target);
+
+            let session_callbacks = SessionCallbacks {
+                context: std::ptr::null_mut(),
+                on_closed: Some(on_closed),
+                on_ready: Some(on_ready),
+                on_active: Some(on_active),
+            };
+            let mut session: *mut ACameraCaptureSession = std::ptr::null_mut();
+            let created =
+                ACameraDevice_createCaptureSession(device, container, &session_callbacks, &mut session);
+            let mut request: *mut ACaptureRequest = std::ptr::null_mut();
+            ACameraDevice_createCaptureRequest(device, 1, &mut request);
+            ACaptureRequest_addTarget(request, target);
+
+            if created == 0 && !session.is_null() {
+                let mut requests = [request];
+                let mut sequence = 0i32;
+                ACameraCaptureSession_setRepeatingRequest(
+                    session,
+                    std::ptr::null(),
+                    1,
+                    requests.as_mut_ptr(),
+                    &mut sequence,
+                );
+            }
+
+            crate::alog::info("wanchun-cam", "预览已启动（640x480 YUV → RGBA）");
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            crate::alog::info(
+                "wanchun-cam",
+                &format!(
+                    "预览停止，累计 {} 帧",
+                    frames.load(Ordering::Relaxed)
+                ),
+            );
+
+            if created == 0 {
+                ACameraCaptureSession_close(session);
+            }
+            ACaptureRequest_free(request);
+            ACameraOutputTarget_free(target);
+            ACaptureSessionOutput_free(output);
+            ACaptureSessionOutputContainer_free(container);
+            ACameraDevice_close(device);
+            ACameraManager_delete(manager);
+            Ok(())
+        }
+    }
+
 }
 
 #[cfg(target_os = "android")]
 pub fn grab() -> Result<GrabResult, String> {
     android::grab()
+}
+
+#[cfg(target_os = "android")]
+pub fn start_preview() -> Result<(), String> {
+    android::start_preview()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn start_preview() -> Result<(), String> {
+    Err("非 Android 环境，相机不可用".to_owned())
 }
 
 #[cfg(not(target_os = "android"))]

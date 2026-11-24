@@ -21,6 +21,20 @@ fn native(registry: &mut Registry) {
 }
 
 static STARTUP_PROBE: std::sync::Once = std::sync::Once::new();
+static PREVIEW_PUMP: std::sync::Once = std::sync::Once::new();
+
+/// 相机帧在后台线程取，UI 用 200ms 定时器拉最新帧（NSH 的信号只能主线程写）。
+fn ensure_preview_pump(frame_tick: Signal<u32>, camera_info: Signal<String>) {
+    PREVIEW_PUMP.call_once(move || {
+        set_interval(std::time::Duration::from_millis(200), move || {
+            if let Some((width, height, pixels, frames)) = camera::take_latest() {
+                camera::set_last_frame(width, height, pixels);
+                camera_info.set(format!("实时取景中：累计 {frames} 帧"));
+                frame_tick.update(|value| *value += 1);
+            }
+        });
+    });
+}
 
 #[component]
 pub fn App() -> impl IntoElement {
@@ -84,6 +98,8 @@ fn inventory_page(tab: Signal<u32>) -> impl IntoElement {
 fn provision_page(tab: Signal<u32>) -> impl IntoElement {
     let jni_result = signal(String::new());
     let frame_version = signal(0_u32);
+    let camera_info = signal(String::new());
+    ensure_preview_pump(frame_version, camera_info);
 
     page(
         "批量配网",
@@ -148,6 +164,21 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
                     None => view().into_element(),
                 },
             ))
+            .child(primary_button("打开实时取景", move || {
+                match camera::start_preview() {
+                    Ok(()) => camera_info.set("预览启动中…".to_owned()),
+                    Err(error) => camera_info.set(format!("预览失败：{error}")),
+                }
+            }))
+            .child(primary_button("关闭取景", move || {
+                camera::stop_preview();
+                camera_info.set("已停止预览".to_owned());
+            }))
+            .child(
+                text(move || camera_info.get())
+                    .text_size(px(12.0))
+                    .text_color(move || nsh_base::theme().muted_foreground),
+            )
             .child(primary_button("二维码图片解码自检", move || {
                 jni_result.set(qr::self_test());
             }))
