@@ -20,8 +20,13 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
+static STARTUP_PROBE: std::sync::Once = std::sync::Once::new();
+
 #[component]
 pub fn App() -> impl IntoElement {
+    STARTUP_PROBE.call_once(|| {
+        std::thread::spawn(|| ble_selftest::startup_probe());
+    });
     let tab = signal(0_u32);
 
     view()

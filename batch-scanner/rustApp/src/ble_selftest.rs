@@ -4,10 +4,21 @@
 
 use std::time::Duration;
 
+/// 启动时自动跑一次（不占 UI）：init → 权限 → discover 2 秒，结果进 logcat。
+pub fn startup_probe() {
+    crate::alog::info("wanchun-ble", "启动自检开始");
+    let summary = run_with_seconds(2);
+    crate::alog::info("wanchun-ble", &format!("启动自检结束：{summary}"));
+}
+
 pub fn run() -> String {
+    run_with_seconds(3)
+}
+
+fn run_with_seconds(seconds: u64) -> String {
     #[cfg(target_os = "android")]
     {
-        android_run()
+        android_run(seconds)
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -16,7 +27,7 @@ pub fn run() -> String {
 }
 
 #[cfg(target_os = "android")]
-fn android_run() -> String {
+fn android_run(seconds: u64) -> String {
     use crate::jni_bridge;
 
     let Some(vm) = jni_bridge::created_vms() else {
@@ -50,10 +61,10 @@ fn android_run() -> String {
             Err(error) => return format!("blec::init 失败：{error}"),
         };
 
-        crate::alog::info("wanchun-ble", "blec::init 成功，开始 discover 3 秒");
+        crate::alog::info("wanchun-ble", &format!("blec::init 成功，开始 discover {seconds} 秒"));
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         if let Err(error) = handler
-            .discover(Some(tx), 3, blec::models::ScanFilter::None, false)
+            .discover(Some(tx), seconds, blec::models::ScanFilter::None, false)
             .await
         {
             return format!("discover 失败：{error}");
@@ -90,7 +101,7 @@ fn android_run() -> String {
         );
         let sample = names.iter().take(3).cloned().collect::<Vec<_>>().join("、");
         let mut summary = format!(
-            "blec ok：扫描 3 秒，回调 {} 条，去重 {} 台{}",
+            "blec ok：扫描 {seconds} 秒，回调 {} 条，去重 {} 台{}",
             total,
             names.len(),
             if sample.is_empty() {
