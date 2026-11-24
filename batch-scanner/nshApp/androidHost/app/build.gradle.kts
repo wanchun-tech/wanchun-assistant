@@ -13,6 +13,9 @@ val ciKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
 android {
     namespace = "com.piliang.batch.host"
     compileSdk = 35
+    // nsh.aar 里的 libnsh.so 带符号表（约 76MB）；不指定 NDK 时 AGP 的
+    // stripReleaseDebugSymbols 不会处理预编译库，release 包会大 20MB 以上。
+    ndkVersion = "29.0.13846066"
 
     defaultConfig {
         // 沿用旧包的 applicationId：新版本直接覆盖安装，手机里的表格与配网记录继续可用。
@@ -77,9 +80,9 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // NSH 的 libnsh.so 未 strip、体积大；压缩进 APK（安装时解压），
-        // 单包 universal 才不会到 200MB 以上。
-        jniLibs.useLegacyPackaging = true
+        // libnsh.so strip 后约 51MB。默认压缩进 APK（安装时解压），arm64 包 24MB；
+        // 要按 NSH 官方语义（不压缩、16KB ZIP 对齐）打包时加 -PofficialPackaging，包 56MB。
+        jniLibs.useLegacyPackaging = !providers.gradleProperty("officialPackaging").isPresent
     }
 }
 
