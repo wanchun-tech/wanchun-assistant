@@ -3,6 +3,8 @@
 //! 阶段一：页面框架与导航；XLSX、BLUFI、相机、BLE 逐步接入。
 
 pub mod blufi;
+pub mod numbering;
+pub mod table;
 mod ui;
 
 use nsh_core::prelude::*;
