@@ -1,0 +1,19 @@
+{
+  "name": "万椿设备调试助手",
+  "id": "com.piliang.batch",
+  "version": "0.7.0",
+  "build": 8,
+  "rust": ".",
+  "root": "App",
+  "capabilities": {
+    "webview": {
+      "media": [
+        "camera",
+        "microphone"
+      ]
+    }
+  },
+  "android": {
+    "usesCleartextTraffic": true
+  }
+}

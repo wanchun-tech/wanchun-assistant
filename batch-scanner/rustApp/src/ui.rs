@@ -1,0 +1,102 @@
+//! 基础控件：页面框架、卡片、按钮、提示文字。配色取自 NSH 主题（跟随系统深浅色）。
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+pub fn page(title: &'static str, subtitle: &'static str, body: impl IntoElement) -> impl IntoElement {
+    view()
+        .flex_1()
+        .flex_col()
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(header(title, subtitle))
+        .child(view().flex_1().p_4().child(body))
+}
+
+fn header(title: &'static str, subtitle: &'static str) -> impl IntoElement {
+    view()
+        .w_full()
+        .px_4()
+        .pt_3()
+        .pb_3()
+        .gap_1()
+        .border_b_1()
+        .border_color(move || theme().border)
+        .child(text(title).text_size(px(20.0)).font_weight(FontWeight::BOLD))
+        .child(
+            text(subtitle)
+                .text_size(px(12.0))
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+pub fn card(body: impl IntoElement) -> impl IntoElement {
+    view()
+        .w_full()
+        .p_4()
+        .gap_2()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().card)
+        .child(body)
+}
+
+pub fn card_title(title: &'static str) -> impl IntoElement {
+    text(title).text_size(px(15.0)).font_weight(FontWeight::BOLD)
+}
+
+pub fn hint(body: &'static str) -> impl IntoElement {
+    text(body)
+        .text_size(px(12.0))
+        .text_color(move || theme().muted_foreground)
+}
+
+pub fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    view()
+        .h(px(46.0))
+        .w_full()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .bg(move || theme().primary)
+        .active(|style| style.opacity(0.75))
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_size(px(15.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || theme().primary_foreground),
+        )
+}
+
+pub fn tab_button(
+    label: &'static str,
+    tab: Signal<u32>,
+    index: u32,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .h(px(52.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .bg(move || {
+            if tab.get() == index {
+                theme().primary
+            } else {
+                theme().muted
+            }
+        })
+        .active(|style| style.opacity(0.75))
+        .on_press(move || tab.set(index))
+        .child(
+            text(label).text_size(px(15.0)).font_weight(FontWeight::BOLD).text_color(move || {
+                if tab.get() == index {
+                    theme().primary_foreground
+                } else {
+                    theme().foreground
+                }
+            }),
+        )
+}
