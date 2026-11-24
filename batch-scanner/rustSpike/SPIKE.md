@@ -32,6 +32,13 @@
 - 剪贴板：`runtime/clipboard.rs`。
 - 存储：`fs` 按 `capabilities.fs` 授权范围读写；等价的 KV（TS 的 Storage）未在 Rust API 中找到。
 
+### 4. XLSX（可行）
+- 读：`calamine 0.38` 直接读 App 导出的真实文件（表头/2 个已登记编码/空单元格都对）。
+- 写：`zip 9` 按条目复制原包，只替换 `xl/worksheets/sheet1.xml` 里目标行；再读回验证
+  新单元格写入、其余编码与表头不动、行数不变。测试：`cargo test --test xlsx`（2 个用例）。
+- 代码量：测试含最小 patcher 约 110 行。真实导出还要处理样式、多表、sharedStrings、合并单元格，
+  和现在 Kotlin 的 `XlsxWorkbook.export`（345 行）等价的工作量不小。
+
 ## 阻塞点
 
 ### A. BLE / WiFi 权限写不进 manifest（硬阻塞）
