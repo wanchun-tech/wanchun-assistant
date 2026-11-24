@@ -1,0 +1,115 @@
+﻿# 纯 Rust 版打包：nsh package -> apktool 补 Android 权限 -> zipalign(16KB) -> 重签(debug key) -> 校验。
+#
+# 用法：
+#   powershell -ExecutionPolicy Bypass -File batch-scanner/rustApp/tools/package.ps1 -Abi arm64-v8a
+#   powershell -ExecutionPolicy Bypass -File batch-scanner/rustApp/tools/package.ps1 -Abi x86_64
+#
+# 为什么需要这一步：nsh.json 的 android 段只有 targetSdk / usesCleartextTraffic，
+# 声明不了 BLUETOOTH_* / NEARBY_WIFI_DEVICES，只能打包后改二进制 manifest 再重签。
+
+param(
+    [ValidateSet("arm64-v8a", "armeabi-v7a", "x86_64")]
+    [string]$Abi = "arm64-v8a",
+    [string]$OutDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $PSScriptRoot
+$sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
+$buildTools = (Get-ChildItem "$sdk\build-tools" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+if (-not $buildTools) { throw "找不到 Android build-tools（$sdk\build-tools）" }
+
+$java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\java.exe" } else { "java" }
+$keystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
+if (-not (Test-Path $keystore)) { throw "缺少 debug keystore：$keystore" }
+
+# 官方历史版本都用 debug key 签名，覆盖升级靠它；证书指纹必须一致。
+$expectedCert = "7b946b6579869e69bbfb814748c7a400acfae8a0f480f44d8ad5de81e8085d6c"
+
+$tools = Join-Path $root ".nsh\tools"
+$apktool = Join-Path $tools "apktool.jar"
+if (-not (Test-Path $apktool)) {
+    New-Item -ItemType Directory -Force -Path $tools | Out-Null
+    Write-Host "==> 下载 apktool 2.11.1" -ForegroundColor Cyan
+    curl.exe -sSL -o $apktool "https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar"
+    if (-not (Test-Path $apktool)) { throw "apktool 下载失败：$apktool" }
+}
+
+$out = if ($OutDir) { $OutDir } else { Join-Path $root ".nsh\out-$Abi" }
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$work = Join-Path $root ".nsh\apktool-$Abi"
+
+Write-Host "==> nsh package ($Abi)" -ForegroundColor Cyan
+Push-Location $root
+try {
+    nsh package --target android --abi $Abi -o $out
+    if ($LASTEXITCODE -ne 0) { throw "nsh package 失败" }
+} finally { Pop-Location }
+
+$built = Get-ChildItem $out -Filter *.apk | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $built) { throw "nsh package 没有产出 APK：$out" }
+
+Write-Host "==> apktool d" -ForegroundColor Cyan
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+& $java -jar $apktool d $built.FullName -o $work -f | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "apktool d 失败" }
+
+$manifestPath = Join-Path $work "AndroidManifest.xml"
+$manifest = Get-Content $manifestPath -Raw -Encoding UTF8
+$permissions = @(
+    '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>',
+    '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
+    '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
+    '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>',
+    '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>',
+    '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32"/>',
+    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
+    '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>'
+)
+$missing = $permissions | Where-Object {
+    $name = [regex]::Match($_, 'android:name="([^"]+)"').Groups[1].Value
+    $manifest -notmatch [regex]::Escape("android:name=`"$name`"")
+}
+if ($missing.Count -gt 0) {
+    Write-Host "==> 补 $($missing.Count) 条权限声明" -ForegroundColor Cyan
+    $block = ($missing | ForEach-Object { "    $_" }) -join "`n"
+    $manifest = $manifest -replace '(?m)^(\s*)<queries>', "$block`n`$1<queries>"
+    Set-Content -Path $manifestPath -Value $manifest -Encoding UTF8 -NoNewline
+}
+
+Write-Host "==> apktool b" -ForegroundColor Cyan
+$unsigned = Join-Path $root ".nsh\out-$Abi\patched-unsigned.apk"
+& $java -jar $apktool b $work -o $unsigned | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "apktool b 失败" }
+
+$aligned = Join-Path $root ".nsh\out-$Abi\patched-aligned.apk"
+& "$buildTools\zipalign.exe" -P 16 -f 4 $unsigned $aligned
+if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
+
+$final = Join-Path $out ("wanchun-assistant-rust-{0}.apk" -f $Abi)
+Write-Host "==> apksigner 重签" -ForegroundColor Cyan
+& "$buildTools\apksigner.bat" sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $final $aligned
+if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败" }
+
+Write-Host "==> 校验" -ForegroundColor Cyan
+$certs = & "$buildTools\apksigner.bat" verify --print-certs $final
+$certLine = ($certs | Select-String "SHA-256 digest").ToString()
+if ($certLine -notmatch $expectedCert) { throw "签名证书不一致：$certLine" }
+
+& "$buildTools\zipalign.exe" -c -P 16 -v 4 $final | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "16KB 对齐校验失败" }
+
+$badging = & "$buildTools\aapt2.exe" dump badging $final
+$packageLine = ($badging | Select-String "^package:").ToString()
+$abiLine = ($badging | Select-String "native-code:").ToString()
+if ($packageLine -notmatch "name='com\.piliang\.batch'") { throw "包名不对：$packageLine" }
+if ($abiLine -notmatch $Abi) { throw "ABI 不对：$abiLine" }
+
+$size = (Get-Item $final).Length
+$sha = (Get-FileHash $final -Algorithm SHA256).Hash.ToLower()
+Write-Host ""
+Write-Host "OK  $final" -ForegroundColor Green
+Write-Host "    $packageLine"
+Write-Host "    size=$size  sha256=$sha"
+Write-Host "    cert=$($expectedCert.Substring(0,16))…  zipalign -P 16: pass"

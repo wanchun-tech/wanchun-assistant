@@ -3,6 +3,7 @@
 //! 阶段一：页面框架与导航；XLSX、BLUFI、相机、BLE 逐步接入。
 
 pub mod blufi;
+pub mod jni_bridge;
 pub mod numbering;
 pub mod table;
 mod ui;
@@ -72,6 +73,8 @@ fn inventory_page(tab: Signal<u32>) -> impl IntoElement {
 }
 
 fn provision_page(tab: Signal<u32>) -> impl IntoElement {
+    let jni_result = signal(String::new());
+
     page(
         "批量配网",
         "希卡立 X1 / L4P 蓝牙配网",
@@ -81,10 +84,38 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
             .child(
                 card(view()
                     .gap_2()
-                    .child(card_title("本阶段进度"))
-                    .child(hint("BLE 权限需要在打包阶段声明，正在解决。"))
-                    .child(hint("下一步：BLUFI 协议 Rust 实现与参考帧测试。"))),
+                    .child(card_title("平台能力自检"))
+                    .child(hint(
+                        "点下面的按钮：自己取 JavaVM、拿 Application/Activity，并申请蓝牙权限。",
+                    ))
+                    .child(
+                        text(move || {
+                            let value = jni_result.get();
+                            if value.is_empty() {
+                                "尚未运行".to_owned()
+                            } else {
+                                value
+                            }
+                        })
+                        .text_size(px(12.0))
+                        .text_color(move || nsh_base::theme().muted_foreground),
+                    )),
             )
+            .child(primary_button("测试 JNI 通道", move || {
+                let probe = jni_bridge::probe();
+                jni_result.set(probe.message);
+            }))
+            .child(primary_button("申请蓝牙权限", move || {
+                let requested = jni_bridge::request_permissions(&[
+                    "android.permission.BLUETOOTH_SCAN",
+                    "android.permission.BLUETOOTH_CONNECT",
+                ]);
+                let after = jni_bridge::probe();
+                jni_result.set(format!(
+                    "requestPermissions={requested}；{}",
+                    after.message
+                ));
+            }))
             .child(primary_button("返回批量入库", move || tab.set(0))),
     )
 }

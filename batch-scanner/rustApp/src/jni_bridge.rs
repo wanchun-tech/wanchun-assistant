@@ -1,0 +1,251 @@
+//! Android JNI 通道：Rust 侧自己拿到 JavaVM，用来申请运行时权限、调 BLE/WiFi。
+//!
+//! NSH 的 Rust 应用不暴露 JVM 句柄，这里用 `JNI_GetCreatedJavaVMs`（libart 导出）
+//! 自己取；只在 Android 上编译，桌面/测试环境返回说明文字。
+
+/// JNI 探测结果：给 UI 显示，也用来判断后续 BLE 路径是否可行。
+pub struct Probe {
+    pub vm: bool,
+    pub package: String,
+    pub activity: bool,
+    pub bluetooth_scan_granted: Option<bool>,
+    pub message: String,
+}
+
+#[cfg(target_os = "android")]
+pub fn probe() -> Probe {
+    use jni::objects::{JObject, JValue};
+
+    let mut out = Probe {
+        vm: false,
+        package: String::new(),
+        activity: false,
+        bluetooth_scan_granted: None,
+        message: String::new(),
+    };
+
+    let Some(vm) = created_vms() else {
+        out.message = "JNI_GetCreatedJavaVMs 拿不到 VM".to_owned();
+        return out;
+    };
+    out.vm = true;
+
+    let Ok(mut env) = vm.attach_current_thread() else {
+        out.message = "attach_current_thread 失败".to_owned();
+        return out;
+    };
+
+    let Some(application) = current_application(&mut env) else {
+        out.message = "ActivityThread.currentApplication() 取不到 Application".to_owned();
+        return out;
+    };
+
+    if let Ok(package) = call_string(&mut env, &application, "getPackageName") {
+        out.package = package;
+    }
+
+    if let Ok(permission) = env.new_string("android.permission.BLUETOOTH_SCAN") {
+        if let Ok(value) = env.call_method(
+            &application,
+            "checkSelfPermission",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&permission)],
+        ) {
+            if let Ok(code) = value.i() {
+                out.bluetooth_scan_granted = Some(code == 0);
+            }
+        }
+    }
+
+    match current_activity(&mut env) {
+        Some(_) => out.activity = true,
+        None => out.activity = false,
+    }
+
+    out.message = format!(
+        "VM={} package={} activity={} BLUETOOTH_SCAN={:?}",
+        out.vm, out.package, out.activity, out.bluetooth_scan_granted
+    );
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn probe() -> Probe {
+    Probe {
+        vm: false,
+        package: String::new(),
+        activity: false,
+        bluetooth_scan_granted: None,
+        message: "非 Android 环境，JNI 不可用".to_owned(),
+    }
+}
+
+/// 申请运行时权限（需要 Activity；拿不到就返回 false）。
+#[cfg(target_os = "android")]
+pub fn request_permissions(permissions: &[&str]) -> bool {
+    let Some(vm) = created_vms() else { return false };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return false;
+    };
+    let Some(activity) = current_activity(&mut env) else {
+        return false;
+    };
+
+    let string_class = env.find_class("java/lang/String").expect("String");
+    let null = jni::objects::JObject::null();
+    let Ok(array) = env.new_object_array(
+        permissions.len() as i32,
+        &string_class,
+        &null,
+    ) else {
+        return false;
+    };
+    for (index, permission) in permissions.iter().enumerate() {
+        let Ok(text) = env.new_string(permission) else { return false };
+        if env.set_object_array_element(&array, index as i32, &text).is_err() {
+            return false;
+        }
+    }
+    env.call_method(
+        &activity,
+        "requestPermissions",
+        "([Ljava/lang/String;I)V",
+        &[(&array).into(), 4096i32.into()],
+    )
+    .is_ok()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_permissions(_permissions: &[&str]) -> bool {
+    false
+}
+
+#[cfg(target_os = "android")]
+fn created_vms() -> Option<jni::JavaVM> {
+    use std::ffi::{c_char, c_int, c_void};
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+
+    unsafe {
+        let mut handle = dlopen(c"libart.so".as_ptr(), RTLD_NOW);
+        if handle.is_null() {
+            handle = dlopen(c"libnativehelper.so".as_ptr(), RTLD_NOW);
+        }
+        if handle.is_null() {
+            return None;
+        }
+        let symbol = dlsym(handle, c"JNI_GetCreatedJavaVMs".as_ptr());
+        if symbol.is_null() {
+            return None;
+        }
+        type GetVms = unsafe extern "system" fn(*mut *mut jni::sys::JavaVM, i32, *mut i32) -> i32;
+        let get: GetVms = std::mem::transmute(symbol);
+        let mut vms = [std::ptr::null_mut(); 1];
+        let mut count = 0i32;
+        if get(vms.as_mut_ptr(), 1, &mut count) != 0 || count < 1 {
+            return None;
+        }
+        jni::JavaVM::from_raw(vms[0]).ok()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn current_application(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObject<'static>> {
+    use jni::objects::JValue;
+    let thread = env.find_class("android/app/ActivityThread").ok()?;
+    let application = env
+        .call_static_method(
+            thread,
+            "currentApplication",
+            "()Landroid/app/Application;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    if application.is_null() {
+        return None;
+    }
+    let _ = JValue::Void;
+    // 直接用局部引用：同一线程、同一 JNI 帧内使用，不额外建全局引用（否则 drop 时会删掉）
+    Some(unsafe { jni::objects::JObject::from_raw(application.as_raw()) })
+}
+
+#[cfg(target_os = "android")]
+fn current_activity(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObject<'static>> {
+    use jni::objects::JValue;
+
+    // ActivityThread.currentActivityThread().mActivities (ArrayMap) -> values() -> iterator
+    let thread_class = env.find_class("android/app/ActivityThread").ok()?;
+    let thread = env
+        .call_static_method(
+            thread_class,
+            "currentActivityThread",
+            "()Landroid/app/ActivityThread;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    let map = env
+        .get_field(&thread, "mActivities", "Landroid/util/ArrayMap;")
+        .ok()?
+        .l()
+        .ok()?;
+    if map.is_null() {
+        return None;
+    }
+    let values = env
+        .call_method(&map, "values", "()Ljava/util/Collection;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    let iterator = env
+        .call_method(&values, "iterator", "()Ljava/util/Iterator;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+
+    loop {
+        let has_next = env
+            .call_method(&iterator, "hasNext", "()Z", &[])
+            .ok()?
+            .z()
+            .ok()?;
+        if !has_next {
+            break;
+        }
+        let record = env
+            .call_method(&iterator, "next", "()Ljava/lang/Object;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        // ActivityClientRecord.activity（隐藏 API，可能被限制）
+        let Ok(field) = env.get_field(&record, "activity", "Landroid/app/Activity;") else {
+            continue;
+        };
+        let Ok(activity) = field.l() else { continue };
+        if activity.is_null() {
+            continue;
+        }
+        return Some(unsafe { jni::objects::JObject::from_raw(activity.as_raw()) });
+    }
+    None
+}
+
+#[cfg(target_os = "android")]
+fn call_string(
+    env: &mut jni::JNIEnv<'_>,
+    target: &jni::objects::JObject<'_>,
+    method: &str,
+) -> Result<String, jni::errors::Error> {
+    let value = env.call_method(target, method, "()Ljava/lang/String;", &[])?;
+    let object = value.l()?;
+    let text: jni::objects::JString = object.into();
+    let text = env.get_string(&text)?;
+    Ok(text.to_string_lossy().into_owned())
+}

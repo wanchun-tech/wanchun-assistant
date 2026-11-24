@@ -24,6 +24,7 @@ md-5 = "0.10"
 rand = "0.8"
 num-bigint = "0.4"
 serde = { version = "1.0.229", features = ["derive"] }
+jni = { version = "0.21", features = ["invocation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net", "sound"] }
