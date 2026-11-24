@@ -6,6 +6,10 @@ publish = false
 
 [workspace]
 
+[lib]
+name = "nsh_app_app"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 nsh-core = "0.6.1"
 nsh-base = "0.6.1"
@@ -13,6 +17,13 @@ env_logger = "0.11"
 rqrr = "0.11.0"
 calamine = "0.38.0"
 zip = "9.8.2"
+num-traits = "0.2.19"
+serde_json = "1.0.154"
+aes = "0.8"
+cipher = "0.4"
+md-5 = "0.10"
+rand = "0.8"
+num-bigint = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net", "sound"] }
