@@ -2,6 +2,7 @@
 //!
 //! 阶段一：页面框架与导航；XLSX、BLUFI、相机、BLE 逐步接入。
 
+pub mod alog;
 pub mod ble_selftest;
 pub mod camera;
 pub mod blufi;

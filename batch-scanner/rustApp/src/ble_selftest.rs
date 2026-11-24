@@ -30,7 +30,9 @@ fn android_run() -> String {
     };
 
     // blec 需要 JavaVM + Context（这里直接用 Activity）；embedded-dex 负责加载它的 Kotlin。
+    crate::alog::info("wanchun-ble", "init_with: 开始加载 blec 的 Kotlin 后端（embedded-dex）");
     if let Err(error) = unsafe { blec::android::init_with(env.get_raw().cast(), activity.as_raw().cast()) } {
+        crate::alog::info("wanchun-ble", &format!("init_with 失败：{error}"));
         return format!("blec::android::init_with 失败：{error}");
     }
 
@@ -48,6 +50,7 @@ fn android_run() -> String {
             Err(error) => return format!("blec::init 失败：{error}"),
         };
 
+        crate::alog::info("wanchun-ble", "blec::init 成功，开始 discover 3 秒");
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         if let Err(error) = handler
             .discover(Some(tx), 3, blec::models::ScanFilter::None, false)
@@ -81,6 +84,10 @@ fn android_run() -> String {
             }
         }
 
+        crate::alog::info(
+            "wanchun-ble",
+            &format!("discover 结束：{} 台（去重 {}）", total, names.len()),
+        );
         let sample = names.iter().take(3).cloned().collect::<Vec<_>>().join("、");
         let mut summary = format!(
             "blec ok：扫描 3 秒，回调 {} 条，去重 {} 台{}",
