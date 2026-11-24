@@ -45,6 +45,15 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                 return;
             };
             let bytes = file.data.bytes().to_vec();
+            crate::alog::info(
+                "wanchun-import",
+                &format!(
+                    "picker 回调：name={} mime={} bytes={}",
+                    file.name,
+                    file.mime,
+                    bytes.len()
+                ),
+            );
             match store.import(&file.name, &bytes, now_millis()) {
                 Ok(table) => {
                     let mut list = tables.get();
@@ -115,6 +124,43 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
         }
     };
 
+    // 调试入口：不经过 picker，直接用内置示例验证「解析 + 落盘 + 刷新」。
+    let import_bundled = move || {
+        let Some(store) = store() else {
+            status.set("拿不到数据目录".to_owned());
+            return;
+        };
+        let bytes = include_bytes!("../tests/fixtures/demo.xlsx").to_vec();
+        match store.import("demo.xlsx", &bytes, now_millis()) {
+            Ok(table) => {
+                let mut list = tables.get();
+                list.push(table.clone());
+                if let Err(error) = store.save(&list) {
+                    status.set(format!("保存失败：{error}"));
+                    return;
+                }
+                crate::alog::info(
+                    "wanchun-import",
+                    &format!(
+                        "内置示例导入：table={} slots={} dir={}",
+                        table.name,
+                        table.slots.len(),
+                        store.root().display()
+                    ),
+                );
+                tables.set(list);
+                current_id.set(table.id);
+                status.set(format!(
+                    "已导入 {}（{} 个位置），已存到 {}",
+                    table.name,
+                    table.slots.len(),
+                    store.root().display()
+                ));
+            }
+            Err(error) => status.set(format!("导入失败：{error}")),
+        }
+    };
+
     ui_page(
         "批量入库",
         "万椿设备调试助手 · Rust 版 · 0.7.0-preview / M2",
@@ -165,6 +211,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                     )),
             )
             .child(primary_button("导入 Excel", do_import))
+            .child(primary_button("导入内置示例（调试）", import_bundled))
             .child(
                 view()
                     .w_full()
