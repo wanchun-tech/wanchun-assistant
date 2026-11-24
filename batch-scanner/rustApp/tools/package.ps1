@@ -10,7 +10,10 @@
 param(
     [ValidateSet("arm64-v8a", "armeabi-v7a", "x86_64")]
     [string]$Abi = "arm64-v8a",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    # 真机预览包：换个包名就能和已装的正式版共存
+    [string]$ApplicationId = "com.piliang.batch",
+    [string]$Name = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,7 +46,10 @@ $work = Join-Path $root ".nsh\apktool-$Abi"
 Write-Host "==> nsh package ($Abi)" -ForegroundColor Cyan
 Push-Location $root
 try {
-    nsh package --target android --abi $Abi -o $out
+    $packageArgs = @("package", "--target", "android", "--abi", $Abi, "-o", $out)
+    if ($ApplicationId -ne "com.piliang.batch") { $packageArgs += @("--id", $ApplicationId) }
+    if ($Name) { $packageArgs += @("--name", $Name) }
+    & nsh @packageArgs
     if ($LASTEXITCODE -ne 0) { throw "nsh package 失败" }
 } finally { Pop-Location }
 
@@ -87,7 +93,8 @@ $aligned = Join-Path $root ".nsh\out-$Abi\patched-aligned.apk"
 & "$buildTools\zipalign.exe" -P 16 -f 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
 
-$final = Join-Path $out ("wanchun-assistant-rust-{0}.apk" -f $Abi)
+$suffix = if ($ApplicationId -eq "com.piliang.batch") { "" } else { "-preview" }
+$final = Join-Path $out ("wanchun-assistant-rust-{0}{1}.apk" -f $Abi, $suffix)
 Write-Host "==> apksigner 重签" -ForegroundColor Cyan
 & "$buildTools\apksigner.bat" sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $final $aligned
 if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败" }
@@ -103,7 +110,7 @@ if ($LASTEXITCODE -ne 0) { throw "16KB 对齐校验失败" }
 $badging = & "$buildTools\aapt2.exe" dump badging $final
 $packageLine = ($badging | Select-String "^package:").ToString()
 $abiLine = ($badging | Select-String "native-code:").ToString()
-if ($packageLine -notmatch "name='com\.piliang\.batch'") { throw "包名不对：$packageLine" }
+if ($packageLine -notmatch [regex]::Escape("name='$ApplicationId'")) { throw "包名不对：$packageLine" }
 if ($abiLine -notmatch $Abi) { throw "ABI 不对：$abiLine" }
 
 $size = (Get-Item $final).Length

@@ -74,7 +74,7 @@ pub fn App() -> impl IntoElement {
 fn inventory_page(tab: Signal<u32>) -> impl IntoElement {
     page(
         "批量入库",
-        "万椿设备调试助手 · Rust 版",
+        "万椿设备调试助手 · Rust 版 · 0.7.0-preview / M1",
         view()
             .flex_col()
             .gap_3()
@@ -107,7 +107,7 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
 
     page(
         "批量配网",
-        "希卡立 X1 / L4P 蓝牙配网",
+        "希卡立 X1 / L4P 蓝牙配网 · 0.7.0-preview / M1",
         view()
             .flex_col()
             .gap_3()
