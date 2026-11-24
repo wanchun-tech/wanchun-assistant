@@ -1,8 +1,8 @@
 package com.piliang.batch
 
-internal const val MAX_TABLE_ROWS = 10_000
+const val MAX_TABLE_ROWS = 10_000
 
-internal data class NumberingRule(
+data class NumberingRule(
     val prefix: String = "",
     val start: String = "1",
     val width: String = "2",
@@ -29,7 +29,7 @@ internal data class NumberingRule(
     }
 }
 
-internal data class TableDraft(
+data class TableDraft(
     val name: String = "",
     val roomCount: String = "",
     val roomRule: NumberingRule = NumberingRule(),
@@ -56,6 +56,6 @@ internal data class TableDraft(
             ?: throw IllegalArgumentException("${label}须在 1 到 $MAX_TABLE_ROWS 之间")
 }
 
-internal data class TableLayout(val name: String, val rooms: List<String>, val beds: List<String>) {
+data class TableLayout(val name: String, val rooms: List<String>, val beds: List<String>) {
     val rowCount: Int get() = rooms.size * beds.size.coerceAtLeast(1)
 }

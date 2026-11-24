@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动窗和系统栏的颜色；页面本身由 TSX 绘制。 -->
+    <style name="Theme.Wanchun" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F3F6F2</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F3F6F2</item>
+        <item name="android:navigationBarColor">#F3F6F2</item>
+        <item name="android:colorAccent">#1F6249</item>
+    </style>
+</resources>

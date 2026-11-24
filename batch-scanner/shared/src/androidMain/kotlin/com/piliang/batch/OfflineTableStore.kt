@@ -42,7 +42,7 @@ class OfflineTableStore(private val context: Context) {
         } ?: error("无法读取所选文件")
     }
 
-    internal fun create(draft: TableDraft): OfflineTable {
+    fun create(draft: TableDraft): OfflineTable {
         val layout = draft.prepare()
         return addSource(layout.name) { source -> XlsxWorkbook.create(source, layout) }
     }

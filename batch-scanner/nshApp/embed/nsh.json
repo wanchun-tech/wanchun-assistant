@@ -1,0 +1,42 @@
+{
+  "name": "万椿设备调试助手",
+  "id": "com.piliang.batch",
+  "version": "0.6.0",
+  "build": 7,
+  "capabilities": {
+    "network": {
+      "hosts": []
+    },
+    "clipboard": true,
+    "picker": true,
+    "share": true,
+    "host": [
+      "app.info",
+      "device.extract",
+      "tables.load",
+      "tables.import",
+      "tables.create",
+      "tables.save",
+      "tables.delete",
+      "tables.export",
+      "tables.share",
+      "prov.prefs.get",
+      "prov.prefs.set",
+      "prov.history.load",
+      "prov.history.add",
+      "prov.history.clear",
+      "ble.status",
+      "ble.scan.start",
+      "ble.scan.stop",
+      "ble.provision",
+      "wifi.scan",
+      "camera.scan",
+      "perm.request",
+      "catalog.get"
+    ],
+    "statusBar": true
+  },
+  "android": {
+    "usesCleartextTraffic": true
+  }
+}
