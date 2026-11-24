@@ -135,6 +135,16 @@ mod android {
     unsafe extern "C" fn on_active(_session: *mut c_void, _context: *mut c_void) {}
 
     pub fn grab() -> Result<GrabResult, String> {
+        crate::alog::info("wanchun-cam", "grab: 开始");
+        let result = grab_inner();
+        match &result {
+            Ok(value) => crate::alog::info("wanchun-cam", &format!("grab: 完成 {}", value.note)),
+            Err(error) => crate::alog::info("wanchun-cam", &format!("grab: 失败 {error}")),
+        }
+        result
+    }
+
+    fn grab_inner() -> Result<GrabResult, String> {
         let shared: Arc<(Mutex<Option<Vec<u8>>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
         let width = 1280i32;
         let height = 720i32;
@@ -187,6 +197,7 @@ mod android {
                 on_disconnected: Some(on_disconnected),
                 on_error: Some(on_error),
             };
+            crate::alog::info("wanchun-cam", "openCamera: 调用");
             let mut device: *mut ACameraDevice = std::ptr::null_mut();
             let opened = ACameraManager_openCamera(manager, camera_id, &device_callbacks, &mut device);
             ACameraManager_deleteCameraIdList(ids);
@@ -217,6 +228,10 @@ mod android {
             ACameraDevice_createCaptureRequest(device, 1, &mut request);
             ACaptureRequest_addTarget(request, target);
 
+            crate::alog::info(
+                "wanchun-cam",
+                &format!("createCaptureSession status={created}, 下发预览请求"),
+            );
             if created == 0 && !session.is_null() {
                 let mut requests = [request];
                 let mut sequence = 0i32;

@@ -120,6 +120,9 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
                 jni_result.set(text);
             }))
             .child(primary_button("相机取帧 + 扫码", move || {
+                // NSH 的信号只能主线程更新（后台线程 set 不会重绘），
+                // 所以这里同步取一帧：实测开流到出帧 < 1s。
+                jni_result.set("相机：取帧中…".to_owned());
                 let text = match camera::grab() {
                     Ok(result) => {
                         if result.code.is_empty() {
