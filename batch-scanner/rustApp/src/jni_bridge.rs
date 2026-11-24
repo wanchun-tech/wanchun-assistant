@@ -153,6 +153,36 @@ pub(crate) fn created_vms() -> Option<jni::JavaVM> {
     }
 }
 
+/// App 私有目录 `files/`，表格数据放在它下面的 offline_tables。
+#[cfg(target_os = "android")]
+pub fn files_dir() -> Option<String> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = current_activity(&mut env)?;
+    let file = env
+        .call_method(&activity, "getFilesDir", "()Ljava/io/File;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    if file.is_null() {
+        return None;
+    }
+    let path = env
+        .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    let text: jni::objects::JString = path.into();
+    env.get_string(&text)
+        .ok()
+        .map(|value| value.to_string_lossy().into_owned())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn files_dir() -> Option<String> {
+    None
+}
+
 #[cfg(target_os = "android")]
 fn current_application(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObject<'static>> {
     use jni::objects::JValue;

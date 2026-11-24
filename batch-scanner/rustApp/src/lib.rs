@@ -6,6 +6,7 @@ pub mod alog;
 pub mod ble_selftest;
 pub mod camera;
 pub mod blufi;
+pub mod inventory;
 pub mod jni_bridge;
 pub mod qr;
 pub mod numbering;
@@ -73,31 +74,7 @@ pub fn App() -> impl IntoElement {
 }
 
 fn inventory_page(tab: Signal<u32>) -> impl IntoElement {
-    page(
-        "批量入库",
-        "万椿设备调试助手 · Rust 版 · 0.7.0-preview / M1",
-        view()
-            .flex_col()
-            .gap_3()
-            .child(
-                card(view()
-                    .gap_2()
-                    .child(card_title("离线模式"))
-                    .child(hint(
-                        "表格与扫码进度保存在手机内，不依赖电脑。需要时分享或导出填好的 Excel。",
-                    ))),
-            )
-            .child(
-                card(view()
-                    .gap_2()
-                    .child(card_title("本阶段进度"))
-                    .child(hint("已验证：Rust 骨架、二维码解码库、XLSX 读写的可行性。"))
-                    .child(hint("下一步：表格存储、导入导出、扫码页。"))),
-            )
-            .child(primary_button("导入 Excel（下一步）", move || {
-                let _ = tab.get();
-            })),
-    )
+    inventory::render(tab)
 }
 
 fn provision_page(tab: Signal<u32>) -> impl IntoElement {

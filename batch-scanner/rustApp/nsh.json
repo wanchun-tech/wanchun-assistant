@@ -11,7 +11,9 @@
         "camera",
         "microphone"
       ]
-    }
+    },
+    "picker": true,
+    "share": true
   },
   "android": {
     "usesCleartextTraffic": true
