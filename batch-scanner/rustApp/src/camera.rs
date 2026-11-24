@@ -16,6 +16,7 @@ pub struct Preview {
     pub stop: Arc<std::sync::atomic::AtomicBool>,
     pub frames: Arc<std::sync::atomic::AtomicU64>,
     pub latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>>,
+    pub code: Arc<Mutex<String>>,
 }
 
 static PREVIEW: OnceLock<Mutex<Option<Preview>>> = OnceLock::new();
@@ -25,14 +26,15 @@ fn preview_slot() -> &'static Mutex<Option<Preview>> {
 }
 
 /// 正在推帧时返回最新一帧和累计帧数。
-pub fn take_latest() -> Option<(u32, u32, Arc<[u8]>, u64)> {
+pub fn take_latest() -> Option<(u32, u32, Arc<[u8]>, u64, String)> {
     let guard = preview_slot().lock().ok()?;
     let preview = guard.as_ref()?;
     let frames = preview
         .frames
         .load(std::sync::atomic::Ordering::Relaxed);
     let latest = preview.latest.lock().ok()?.clone()?;
-    Some((latest.0, latest.1, latest.2, frames))
+    let code = preview.code.lock().map(|slot| slot.clone()).unwrap_or_default();
+    Some((latest.0, latest.1, latest.2, frames, code))
 }
 
 pub fn is_streaming() -> bool {
@@ -375,6 +377,7 @@ mod android {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>> = Arc::new(Mutex::new(None));
+        let code: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
         {
             let mut guard = super::preview_slot()
                 .lock()
@@ -383,10 +386,11 @@ mod android {
                 stop: stop.clone(),
                 frames: frames.clone(),
                 latest: latest.clone(),
+                code: code.clone(),
             });
         }
         std::thread::spawn(move || {
-            let result = run_preview(stop, frames, latest);
+            let result = run_preview(stop, frames, latest, code);
             if let Err(error) = result {
                 crate::alog::info("wanchun-cam", &format!("预览线程结束：{error}"));
             }
@@ -398,6 +402,7 @@ mod android {
         stop: Arc<std::sync::atomic::AtomicBool>,
         frames: Arc<std::sync::atomic::AtomicU64>,
         latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>>,
+        code: Arc<Mutex<String>>,
     ) -> Result<(), String> {
         use std::sync::atomic::Ordering;
 
@@ -410,6 +415,7 @@ mod android {
         {
             let counter = frames.clone();
             let slot = latest.clone();
+            let code_slot = code.clone();
             reader
                 .set_image_listener(Box::new(move |reader| {
                     if let Ok(AcquireResult::Image(mut image)) = reader.acquire_next_image() {
@@ -426,7 +432,34 @@ mod android {
                                         Arc::from(rgba.into_boxed_slice()),
                                     ));
                                 }
-                                counter.fetch_add(1, Ordering::Relaxed);
+                                let frame_number = counter.fetch_add(1, Ordering::Relaxed);
+                                // 每 3 帧解一次码，避免占满解码线程
+                                if frame_number % 3 == 0 {
+                                    if let Some(gray) = image::GrayImage::from_raw(
+                                        width as u32,
+                                        height as u32,
+                                        data[..need].to_vec(),
+                                    ) {
+                                        let mut prepared = rqrr::PreparedImage::prepare(gray);
+                                        let found = prepared
+                                            .detect_grids()
+                                            .iter()
+                                            .filter_map(|grid| grid.decode().ok())
+                                            .map(|(_, text)| text)
+                                            .next();
+                                        if let Some(text) = found {
+                                            if let Ok(mut guard) = code_slot.lock() {
+                                                if *guard != text {
+                                                    crate::alog::info(
+                                                        "wanchun-cam",
+                                                        &format!("识别到二维码：{text}"),
+                                                    );
+                                                    *guard = text;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

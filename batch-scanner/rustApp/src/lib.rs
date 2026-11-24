@@ -27,9 +27,13 @@ static PREVIEW_PUMP: std::sync::Once = std::sync::Once::new();
 fn ensure_preview_pump(frame_tick: Signal<u32>, camera_info: Signal<String>) {
     PREVIEW_PUMP.call_once(move || {
         set_interval(std::time::Duration::from_millis(200), move || {
-            if let Some((width, height, pixels, frames)) = camera::take_latest() {
+            if let Some((width, height, pixels, frames, code)) = camera::take_latest() {
                 camera::set_last_frame(width, height, pixels);
-                camera_info.set(format!("实时取景中：累计 {frames} 帧"));
+                camera_info.set(if code.is_empty() {
+                    format!("实时取景中：累计 {frames} 帧")
+                } else {
+                    format!("实时取景中：累计 {frames} 帧 · 识别到 {code}")
+                });
                 frame_tick.update(|value| *value += 1);
             }
         });
@@ -155,12 +159,20 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
             .child(when(
                 move || frame_version.get() > 0,
                 move || match camera::last_frame() {
-                    Some((width, height, pixels)) => nsh_core::element::image(
-                        nsh_core::element::ImageSrc::rgba(width, height, pixels),
-                    )
-                    .w_full()
-                    .rounded(px(10.0))
-                    .into_element(),
+                    Some((width, height, pixels)) => view()
+                        .w_full()
+                        .h(px(320.0))
+                        .rounded(px(14.0))
+                        .overflow_hidden()
+                        .bg(move || nsh_base::theme().muted)
+                        .child(
+                            nsh_core::element::image(nsh_core::element::ImageSrc::rgba(
+                                width, height, pixels,
+                            ))
+                            .w_full()
+                            .h_full(),
+                        )
+                        .into_element(),
                     None => view().into_element(),
                 },
             ))
