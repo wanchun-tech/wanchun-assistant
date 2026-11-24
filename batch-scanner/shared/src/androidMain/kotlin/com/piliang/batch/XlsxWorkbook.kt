@@ -20,7 +20,7 @@ object XlsxWorkbook {
     private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val XML_NS = "http://www.w3.org/XML/1998/namespace"
 
-    internal fun create(file: File, layout: TableLayout) {
+    fun create(file: File, layout: TableLayout) {
         val main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         val packageNs = "http://schemas.openxmlformats.org/package/2006"
         val partType = "application/vnd.openxmlformats-officedocument.spreadsheetml"

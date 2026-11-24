@@ -1,5 +1,10 @@
 # 万椿设备调试助手 · Android App
 
+> **0.6.0 起换到 NSH 实现**：界面和状态在 TSX（`nshApp/embed/`），Kotlin 只留一个薄宿主
+> （`nshApp/androidHost/`）注册原生能力。包名仍是 `com.piliang.batch`，可覆盖安装旧版，
+> 手机里的表格与配网记录继续可用。旧的 Compose 版保留在 `androidApp/` 作参考，
+> 构建与验收说明见 [nshApp/README.md](nshApp/README.md)，本文下面的操作说明两版通用。
+
 在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 页面下载最新的 `wanchun-assistant-v*.apk`（GitHub 会把中文附件名存为 ASCII，可自行重命名），支持 Android 8.0 及以上。传到手机安装；也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装万椿设备调试助手.cmd」。
 
 App 底部两个页签：**批量入库**（本文档）和 **批量配网**（希卡立 X1 / L4P 蓝牙写 WiFi，见下文）。
@@ -33,11 +38,26 @@ App 底部两个页签：**批量入库**（本文档）和 **批量配网**（�
 
 「记录」页保存每台的配网结果（时间 / 位置 / 编码 / 结果 / 说明 / WiFi），最多 1000 条。
 
-协议实现位于 `androidApp/src/main/java/com/piliang/batch/prov/`（`BlufiProtocol.kt` 编解码 + `BlufiSession.kt` GATT 会话），与原万椿配网 App 逐字节一致，`BlufiProtocolTest` 用厂家参考帧校验。移植前的 Dart 源码与参考帧/清单生成脚本存档在 `tools/legacy-flutter/`。
+协议实现位于 `shared/src/androidMain/kotlin/com/piliang/batch/prov/`（`BlufiProtocol.kt` 编解码 + `BlufiSession.kt` GATT 会话），Compose 版与 NSH 宿主共用这一份，与原万椿配网 App 逐字节一致，`BlufiProtocolTest` 用厂家参考帧校验。移植前的 Dart 源码与参考帧/清单生成脚本存档在 `tools/legacy-flutter/`。
 
 ## 构建
 
-需要 JDK 17 与 Android SDK，`local.properties` 里写 `sdk.dir=你的 SDK 路径`（参考 `local.properties.example`）。
+需要 JDK 17、Android SDK 35 和 nsh 0.6.1。
+
+**发布路径（NSH 版）**：先把 nsh v0.6.1 发行包里的 `nsh.aar` 放到
+`nshApp/androidHost/app/libs/`，再：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File nshApp/tools/build.ps1
+# 或分两步：
+cd nshApp/embed; nsh check .; nsh build . --release --out ../androidHost/app/src/main/assets/nsh
+cd ../androidHost; .\gradlew.bat assembleDebug
+```
+
+构建产物：`nshApp/androidHost/app/build/outputs/apk/debug/app-x86_64-debug.apk`（按 ABI 分包）。
+
+**旧的 Compose 版**（参考用，仍可构建）：`local.properties` 里写 `sdk.dir=你的 SDK 路径`
+（参考 `local.properties.example`）。
 
 ```powershell
 .\gradlew.bat :shared:jvmTest :androidApp:testDebugUnitTest :androidApp:assembleDebug
