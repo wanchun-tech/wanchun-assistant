@@ -76,6 +76,7 @@ fn inventory_page(tab: Signal<u32>) -> impl IntoElement {
 
 fn provision_page(tab: Signal<u32>) -> impl IntoElement {
     let jni_result = signal(String::new());
+    let frame_version = signal(0_u32);
 
     page(
         "批量配网",
@@ -111,17 +112,37 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
                 let text = ble_selftest::run();
                 jni_result.set(text);
             }))
-            .child(primary_button("相机枚举自检", move || {
-                let text = match camera::probe() {
-                    Ok(count) => format!("camera2ndk ok：相机 {count} 台"),
-                    Err(error) => format!("camera2ndk 失败：{error}"),
+            .child(primary_button("相机取帧 + 扫码", move || {
+                let text = match camera::grab() {
+                    Ok(result) => {
+                        if result.code.is_empty() {
+                            result.note
+                        } else {
+                            format!("{}：{}", result.note, result.code)
+                        }
+                    }
+                    Err(error) => format!("相机失败：{error}"),
                 };
                 jni_result.set(text);
+                frame_version.update(|value| *value += 1);
             }))
-            .child(primary_button("申请蓝牙权限", move || {
+            .child(when(
+                move || frame_version.get() > 0,
+                move || match camera::last_frame() {
+                    Some((width, height, pixels)) => nsh_core::element::image(
+                        nsh_core::element::ImageSrc::rgba(width, height, pixels),
+                    )
+                    .w_full()
+                    .rounded(px(10.0))
+                    .into_element(),
+                    None => view().into_element(),
+                },
+            ))
+            .child(primary_button("申请蓝牙/相机权限", move || {
                 let requested = jni_bridge::request_permissions(&[
                     "android.permission.BLUETOOTH_SCAN",
                     "android.permission.BLUETOOTH_CONNECT",
+                    "android.permission.CAMERA",
                 ]);
                 let after = jni_bridge::probe();
                 jni_result.set(format!(

@@ -1,52 +1,317 @@
-//! 相机：先验证 NDK Camera2 的链接与设备枚举，帧管线随后接上。
+//! 相机：NDK Camera2 取帧（AImageReader）→ 灰度解码（rqrr）→ RGBA 预览。
 //!
-//! 这里只声明用到的最小 C 接口（`libcamera2ndk.so`），验证 `nsh package` 的
-//! Rust 链接参数能不能找到它；真正的 AImageReader 取帧在下一步。
+//! 只用 C API（`libcamera2ndk.so` + `libmediandk.so`），不经过 Java/WebView。
+//! 取帧是阻塞的：打开相机、下发一次预览请求、等到第一帧（或超时）就收工，
+//! 方便先证明链路通；连续取景在预览页里复用同一套结构。
 
-#[cfg(target_os = "android")]
 use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-#[cfg(target_os = "android")]
-#[repr(C)]
-pub struct CameraIdList {
-    pub num_cameras: i32,
-    pub camera_ids: *mut *const std::ffi::c_char,
+/// 最近一帧的 RGBA（宽、高、像素），给 UI 画预览用。
+pub static LAST_FRAME: OnceLock<Mutex<Option<(u32, u32, Arc<[u8]>)>>> = OnceLock::new();
+
+pub struct GrabResult {
+    pub width: u32,
+    pub height: u32,
+    pub code: String,
+    pub note: String,
+}
+
+fn frame_slot() -> &'static Mutex<Option<(u32, u32, Arc<[u8]>)>> {
+    LAST_FRAME.get_or_init(|| Mutex::new(None))
+}
+
+pub fn last_frame() -> Option<(u32, u32, Arc<[u8]>)> {
+    frame_slot().lock().ok().and_then(|slot| slot.clone())
 }
 
 #[cfg(target_os = "android")]
-#[link(name = "camera2ndk")]
-unsafe extern "C" {
-    fn ACameraManager_create() -> *mut c_void;
-    fn ACameraManager_delete(manager: *mut c_void);
-    fn ACameraManager_getCameraIdList(
-        manager: *mut c_void,
-        list: *mut *mut CameraIdList,
-    ) -> i32;
-    fn ACameraManager_deleteCameraIdList(list: *mut CameraIdList);
-}
+mod android {
+    use super::*;
+    use ndk::media::image_reader::{AcquireResult, ImageFormat, ImageReader};
 
-/// 枚举相机数量；失败返回错误说明。可在模拟器上跑（没有相机时应为 0）。
-#[cfg(target_os = "android")]
-pub fn probe() -> Result<usize, String> {
-    unsafe {
-        let manager = ACameraManager_create();
-        if manager.is_null() {
-            return Err("ACameraManager_create 返回空".to_owned());
+    #[repr(C)]
+    struct ACameraDevice {
+        _private: [u8; 0],
+    }
+    #[repr(C)]
+    struct ACaptureRequest {
+        _private: [u8; 0],
+    }
+    #[repr(C)]
+    struct ACameraCaptureSession {
+        _private: [u8; 0],
+    }
+    #[repr(C)]
+    struct ACaptureSessionOutputContainer {
+        _private: [u8; 0],
+    }
+    #[repr(C)]
+    struct ACaptureSessionOutput {
+        _private: [u8; 0],
+    }
+    #[repr(C)]
+    struct ACameraOutputTarget {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct CameraIdList {
+        num_cameras: i32,
+        camera_ids: *mut *const std::ffi::c_char,
+    }
+
+    type DeviceCallback = unsafe extern "C" fn(*mut c_void, *mut c_void);
+    #[repr(C)]
+    struct DeviceCallbacks {
+        context: *mut c_void,
+        on_disconnected: Option<DeviceCallback>,
+        on_error: Option<DeviceCallback>,
+    }
+
+    type SessionCallback = unsafe extern "C" fn(*mut c_void, *mut c_void);
+    #[repr(C)]
+    struct SessionCallbacks {
+        context: *mut c_void,
+        on_closed: Option<SessionCallback>,
+        on_ready: Option<SessionCallback>,
+        on_active: Option<SessionCallback>,
+    }
+
+    #[link(name = "camera2ndk")]
+    unsafe extern "C" {
+        fn ACameraManager_create() -> *mut c_void;
+        fn ACameraManager_delete(manager: *mut c_void);
+        fn ACameraManager_getCameraIdList(manager: *mut c_void, list: *mut *mut CameraIdList) -> i32;
+        fn ACameraManager_deleteCameraIdList(list: *mut CameraIdList);
+        fn ACameraManager_openCamera(
+            manager: *mut c_void,
+            camera_id: *const std::ffi::c_char,
+            callbacks: *const DeviceCallbacks,
+            device: *mut *mut ACameraDevice,
+        ) -> i32;
+        fn ACameraDevice_close(device: *mut ACameraDevice) -> i32;
+
+        fn ACaptureSessionOutputContainer_create(container: *mut *mut ACaptureSessionOutputContainer) -> i32;
+        fn ACaptureSessionOutputContainer_free(container: *mut ACaptureSessionOutputContainer);
+        fn ACaptureSessionOutputContainer_add(
+            container: *mut ACaptureSessionOutputContainer,
+            output: *const ACaptureSessionOutput,
+        ) -> i32;
+        fn ACaptureSessionOutput_create(window: *mut c_void, output: *mut *mut ACaptureSessionOutput) -> i32;
+        fn ACaptureSessionOutput_free(output: *mut ACaptureSessionOutput);
+        fn ACameraOutputTarget_create(window: *mut c_void, target: *mut *mut ACameraOutputTarget) -> i32;
+        fn ACameraOutputTarget_free(target: *mut ACameraOutputTarget);
+
+        fn ACameraDevice_createCaptureRequest(
+            device: *mut ACameraDevice,
+            template: i32,
+            request: *mut *mut ACaptureRequest,
+        ) -> i32;
+        fn ACaptureRequest_addTarget(request: *mut ACaptureRequest, target: *const ACameraOutputTarget) -> i32;
+        fn ACaptureRequest_free(request: *mut ACaptureRequest);
+
+        fn ACameraDevice_createCaptureSession(
+            device: *mut ACameraDevice,
+            outputs: *const ACaptureSessionOutputContainer,
+            callbacks: *const SessionCallbacks,
+            session: *mut *mut ACameraCaptureSession,
+        ) -> i32;
+        fn ACameraCaptureSession_setRepeatingRequest(
+            session: *mut ACameraCaptureSession,
+            callbacks: *const c_void,
+            num_requests: i32,
+            requests: *mut *mut ACaptureRequest,
+            sequence_id: *mut i32,
+        ) -> i32;
+        fn ACameraCaptureSession_close(session: *mut ACameraCaptureSession) -> i32;
+    }
+
+    unsafe extern "C" fn on_disconnected(_device: *mut c_void, _context: *mut c_void) {}
+    unsafe extern "C" fn on_error(_device: *mut c_void, _context: *mut c_void) {}
+    unsafe extern "C" fn on_closed(_session: *mut c_void, _context: *mut c_void) {}
+    unsafe extern "C" fn on_ready(_session: *mut c_void, _context: *mut c_void) {}
+    unsafe extern "C" fn on_active(_session: *mut c_void, _context: *mut c_void) {}
+
+    pub fn grab() -> Result<GrabResult, String> {
+        let shared: Arc<(Mutex<Option<Vec<u8>>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
+        let width = 1280i32;
+        let height = 720i32;
+
+        let mut reader = ImageReader::new(width, height, ImageFormat::YUV_420_888, 2)
+            .map_err(|error| format!("AImageReader 创建失败：{error}"))?;
+
+        {
+            let shared = Arc::clone(&shared);
+            reader
+                .set_image_listener(Box::new(move |reader| {
+                    if let Ok(AcquireResult::Image(mut image)) = reader.acquire_next_image() {
+                        if let Ok(data) = image.plane_data(0) {
+                            let mut slot = shared.0.lock().expect("frame lock");
+                            if slot.is_none() {
+                                *slot = Some(data.to_vec());
+                                shared.1.notify_all();
+                            }
+                        }
+                    }
+                }))
+                .map_err(|error| format!("set_image_listener 失败：{error}"))?;
         }
-        let mut list: *mut CameraIdList = std::ptr::null_mut();
-        let status = ACameraManager_getCameraIdList(manager, &mut list);
-        if status != 0 || list.is_null() {
+
+        let window = reader
+            .window()
+            .map_err(|error| format!("取 ANativeWindow 失败：{error}"))?;
+
+        unsafe {
+            let manager = ACameraManager_create();
+            if manager.is_null() {
+                return Err("ACameraManager_create 返回空".to_owned());
+            }
+
+            let mut ids: *mut CameraIdList = std::ptr::null_mut();
+            if ACameraManager_getCameraIdList(manager, &mut ids) != 0 || ids.is_null() {
+                ACameraManager_delete(manager);
+                return Err("没有可用相机（getCameraIdList 为空）".to_owned());
+            }
+            let count = (*ids).num_cameras;
+            if count <= 0 {
+                ACameraManager_deleteCameraIdList(ids);
+                ACameraManager_delete(manager);
+                return Err("这台设备没有相机".to_owned());
+            }
+            let camera_id = *(*ids).camera_ids;
+
+            let device_callbacks = DeviceCallbacks {
+                context: std::ptr::null_mut(),
+                on_disconnected: Some(on_disconnected),
+                on_error: Some(on_error),
+            };
+            let mut device: *mut ACameraDevice = std::ptr::null_mut();
+            let opened = ACameraManager_openCamera(manager, camera_id, &device_callbacks, &mut device);
+            ACameraManager_deleteCameraIdList(ids);
+            if opened != 0 || device.is_null() {
+                ACameraManager_delete(manager);
+                return Err(format!("打开相机失败（status {opened}）"));
+            }
+
+            let mut container: *mut ACaptureSessionOutputContainer = std::ptr::null_mut();
+            ACaptureSessionOutputContainer_create(&mut container);
+            let mut output: *mut ACaptureSessionOutput = std::ptr::null_mut();
+            ACaptureSessionOutput_create(window.ptr().as_ptr().cast(), &mut output);
+            ACaptureSessionOutputContainer_add(container, output);
+            let mut target: *mut ACameraOutputTarget = std::ptr::null_mut();
+            ACameraOutputTarget_create(window.ptr().as_ptr().cast(), &mut target);
+
+            let session_callbacks = SessionCallbacks {
+                context: std::ptr::null_mut(),
+                on_closed: Some(on_closed),
+                on_ready: Some(on_ready),
+                on_active: Some(on_active),
+            };
+            let mut session: *mut ACameraCaptureSession = std::ptr::null_mut();
+            let created = ACameraDevice_createCaptureSession(device, container, &session_callbacks, &mut session);
+
+            let mut request: *mut ACaptureRequest = std::ptr::null_mut();
+            // ACAMERA_TEMPLATE_PREVIEW = 1
+            ACameraDevice_createCaptureRequest(device, 1, &mut request);
+            ACaptureRequest_addTarget(request, target);
+
+            if created == 0 && !session.is_null() {
+                let mut requests = [request];
+                let mut sequence = 0i32;
+                ACameraCaptureSession_setRepeatingRequest(
+                    session,
+                    std::ptr::null(),
+                    1,
+                    requests.as_mut_ptr(),
+                    &mut sequence,
+                );
+            } else {
+                // 会话没建起来时，至少让请求对象释放
+                ACaptureRequest_free(request);
+            }
+
+            // 等第一帧（最多 3 秒）
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut luma = None;
+            while Instant::now() < deadline {
+                let slot = shared.0.lock().expect("frame lock");
+                if slot.is_some() {
+                    luma = slot.clone();
+                    break;
+                }
+                let (slot, timeout) = shared
+                    .1
+                    .wait_timeout(slot, Duration::from_millis(200))
+                    .expect("frame wait");
+                if slot.is_some() {
+                    luma = slot.clone();
+                    let _ = timeout;
+                    break;
+                }
+            }
+
+            if created == 0 {
+                ACameraCaptureSession_close(session);
+            }
+            ACaptureRequest_free(request);
+            ACameraOutputTarget_free(target);
+            ACaptureSessionOutput_free(output);
+            ACaptureSessionOutputContainer_free(container);
+            ACameraDevice_close(device);
             ACameraManager_delete(manager);
-            return Err(format!("getCameraIdList 失败（status {status}）"));
+
+            let Some(luma) = luma else {
+                return Err("相机已打开，但 3 秒内没拿到帧".to_owned());
+            };
+
+            let (w, h) = (width as u32, height as u32);
+            let expected = (w * h) as usize;
+            if luma.len() < expected {
+                return Err(format!("帧数据不完整：{} < {expected}", luma.len()));
+            }
+
+            // 灰度 → 预览 RGBA
+            let mut rgba = Vec::with_capacity(expected * 4);
+            for value in &luma[..expected] {
+                rgba.extend_from_slice(&[*value, *value, *value, 255]);
+            }
+            if let Ok(mut slot) = frame_slot().lock() {
+                *slot = Some((w, h, Arc::from(rgba.into_boxed_slice())));
+            }
+
+            // rqrr 解码
+            let gray = image::GrayImage::from_raw(w, h, luma[..expected].to_vec())
+                .ok_or_else(|| "灰度图构造失败".to_owned())?;
+            let mut prepared = rqrr::PreparedImage::prepare(gray);
+            let grids = prepared.detect_grids();
+            let code = grids
+                .iter()
+                .filter_map(|grid| grid.decode().ok())
+                .map(|(_, text)| text)
+                .next();
+
+            Ok(GrabResult {
+                width: w,
+                height: h,
+                code: code.clone().unwrap_or_default(),
+                note: if code.is_some() {
+                    format!("相机 {w}x{h}，识别到二维码")
+                } else {
+                    format!("相机 {w}x{h}，帧已取到，未识别到二维码")
+                },
+            })
         }
-        let count = (*list).num_cameras.max(0) as usize;
-        ACameraManager_deleteCameraIdList(list);
-        ACameraManager_delete(manager);
-        Ok(count)
     }
 }
 
+#[cfg(target_os = "android")]
+pub fn grab() -> Result<GrabResult, String> {
+    android::grab()
+}
+
 #[cfg(not(target_os = "android"))]
-pub fn probe() -> Result<usize, String> {
-    Err("非 Android 环境，camera2ndk 不可用".to_owned())
+pub fn grab() -> Result<GrabResult, String> {
+    Err("非 Android 环境，相机不可用".to_owned())
 }

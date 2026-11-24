@@ -58,6 +58,7 @@ fn android_run() -> String {
 
         let mut total = 0usize;
         let mut names: Vec<String> = Vec::new();
+        let mut first_address: Option<String> = None;
         while let Ok(Some(devices)) = tokio::time::timeout(
             Duration::from_secs(5),
             rx.recv(),
@@ -66,6 +67,9 @@ fn android_run() -> String {
         {
             total += devices.len();
             for device in devices {
+                if first_address.is_none() {
+                    first_address = Some(device.address.clone());
+                }
                 let name = if device.name.is_empty() {
                     device.address
                 } else {
@@ -78,7 +82,7 @@ fn android_run() -> String {
         }
 
         let sample = names.iter().take(3).cloned().collect::<Vec<_>>().join("、");
-        format!(
+        let mut summary = format!(
             "blec ok：扫描 3 秒，回调 {} 条，去重 {} 台{}",
             total,
             names.len(),
@@ -87,6 +91,52 @@ fn android_run() -> String {
             } else {
                 format!("（{sample}）")
             }
-        )
+        );
+
+        // 有设备就连一台、尝试订阅第一个特征，验证 GATT 链路（真机才能走到这里）。
+        if let Some(address) = first_address {
+            match handler
+                .connect(&address, blec::OnDisconnectHandler::None, false)
+                .await
+            {
+                Ok(connection) => {
+                    let mut picked = None;
+                    if let Ok(services) = connection.services().await {
+                        if let Some(service) = services.first() {
+                            if let Some(characteristic) = service.characteristics.first() {
+                                picked = Some((characteristic.uuid, service.uuid));
+                            }
+                        }
+                    }
+                    if let Some((characteristic, service)) = picked {
+                        let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                        let counter = received.clone();
+                        let handler = blec::SubscriptionHandler::Sync(Box::new(move |_data| {
+                            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }));
+                        match connection
+                            .subscribe(characteristic, Some(service), handler)
+                            .await
+                        {
+                            Ok(()) => summary.push_str(&format!(
+                                "；已连接并订阅（收到 {} 条）",
+                                received.load(std::sync::atomic::Ordering::Relaxed)
+                            )),
+                            Err(error) => summary.push_str(&format!("；订阅失败：{error}")),
+                        }
+                    } else {
+                        summary.push_str("；已连接，但没有可订阅的特征");
+                    }
+                    let _ = connection.disconnect().await;
+                }
+                Err(error) => summary.push_str(&format!("；连接失败：{error}")),
+            }
+        } else {
+            summary.push_str("；没有设备可连接（模拟器无 BLE 硬件）");
+        }
+
+        // 扫描结束后释放 radio
+        let _ = handler.stop_scan().await;
+        summary
     })
 }
