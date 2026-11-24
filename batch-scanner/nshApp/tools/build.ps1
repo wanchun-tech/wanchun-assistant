@@ -20,6 +20,13 @@ $buildArgs = @("build", $embed, "--out", $assets)
 if ($Release) { $buildArgs += "--release" }
 & nsh @buildArgs
 
+# 发布包只需要 bundle.nshc / capabilities.json / app.json；
+# bundle.js 与 sourcemap 是调试用的，不进 APK（每份 0.3MB 左右）。
+$embedAssets = Join-Path $assets "bundle.js"
+$embedMap = Join-Path $assets "bundle.js.map"
+if (Test-Path $embedAssets) { Remove-Item $embedAssets -Force }
+if (Test-Path $embedMap) { Remove-Item $embedMap -Force }
+
 Write-Host "==> gradlew assemble" -ForegroundColor Cyan
 Push-Location $host_
 $task = if ($Release) { "assembleRelease" } else { "assembleDebug" }

@@ -51,7 +51,7 @@
         </provider>
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.piliang.batch.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
             android:launchMode="singleTask"

@@ -82,6 +82,22 @@ Kotlin 只剩一个薄宿主：加载 `assets/nsh/bundle.nshc`，注册相机组
 
 调试包按 ABI 分包（arm64-v8a / armeabi-v7a / x86_64），模拟器装 `app-x86_64-debug.apk`。
 
+发布包（`assembleRelease`，默认按 ABI 分包；对外只发 arm64-v8a 一个）：
+
+    .\gradlew.bat assembleRelease
+    # arm64-v8a 28.9 MB · armeabi-v7a 26.2 MB · x86_64 29.7 MB
+
+- `packaging.jniLibs.useLegacyPackaging = true`：让未 strip 的 `libnsh.so`（72 MB）压缩进 APK，
+  否则光这一个文件就是 72 MB。安装时解压，运行不受影响。
+- 只需要 `bundle.nshc` / `app.json` / `capabilities.json`；`nsh build` 还会生成 `bundle.js` 和
+  sourcemap，`tools/build.ps1` 会在打包前删掉，单个 APK 省 0.3 MB。
+- 需要同时兼容 32 位或 x86 设备时，用 `assembleRelease -Puniversal=true` 出一个 79 MB 的单包。
+- 没有配 release 签名时用 debug key 签名，与本仓库历史版本一致（`CN=Android Debug`，
+  SHA-256 `7b94…5d6c`），所以能覆盖安装 0.5.1。
+
+启动入口保留旧类名：宿主的 Activity 是 `com.piliang.batch.host.MainActivity`，另有一个
+`com.piliang.batch.MainActivity` 别名供 `am start -n com.piliang.batch/.MainActivity` 和旧脚本使用。
+
 旧的 Compose 版仍可构建（`.\gradlew.bat :androidApp:assembleDebug`），但发布路径是这一版。
 
 ## 测试

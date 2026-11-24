@@ -11,7 +11,7 @@ import androidx.core.view.WindowCompat
 import com.longbridge.nsh.NshView
 import java.io.File
 
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
     private lateinit var nsh: NshView
 
     override fun onCreate(state: Bundle?) {

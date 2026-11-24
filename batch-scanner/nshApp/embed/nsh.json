@@ -33,8 +33,7 @@
       "camera.photo",
       "perm.request",
       "catalog.get"
-    ],
-    "statusBar": true
+    ]
   },
   "android": {
     "usesCleartextTraffic": true

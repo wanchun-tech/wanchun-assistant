@@ -63,7 +63,8 @@ USB 连接可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，这�
 
 App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant-v*.apk`，GitHub 会把中文附件名存成 ASCII），支持 Android 8.0 及以上。传到手机安装；或用 USB 调试连接电脑，把 APK 放到项目根目录后双击 `安装万椿设备调试助手.cmd`。
 
-当前版本 0.5.1（versionCode 6）。
+当前版本 0.6.0（versionCode 7）：界面与状态全部迁到 Native Shell（TSX 原生渲染，不用 WebView），
+包名与数据格式不变，可直接覆盖升级 0.5.1。
 
 ## 目录结构
 
@@ -75,10 +76,10 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 ├─ test_app.py / test_camera.cjs   服务端与页面交互测试
 ├─ 使用说明.md                面向登记人员的电脑网页版操作手册
 ├─ 启动扫码.cmd 等            Windows 一键启动 / 无线调试脚本
-├─ batch-scanner/            Android App（Kotlin Multiplatform + Compose）
-│  ├─ androidApp/…/prov/     批量配网：Blufi 协议、GATT 会话、扫描、WiFi 点选、内置清单、记录
-│  ├─ androidApp/…/         批量入库：扫码、XLSX 读写、离线保存、分享导出
-│  ├─ shared/               共用模型与设备 ID 提取
+├─ batch-scanner/            Android App
+│  ├─ nshApp/               发布版：Native Shell（embed/ 是 TSX 界面，androidHost/ 是薄 Kotlin 宿主）
+│  ├─ androidApp/           0.5.1 的 Compose 实现，保留仅供参考
+│  ├─ shared/               协议、XLSX、离线表存储、设备清单等共用 Kotlin 代码
 │  └─ tools/legacy-flutter/  移植前的 Dart 参考实现与参考帧/清单生成脚本
 └─ docs/images/             README 截图
 ```
@@ -90,11 +91,21 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 ```powershell
 python -m pytest -q test_app.py      # 电脑网页版
 node test_camera.cjs                 # 页面扫码交互
+
+# Android App（NSH 版，发布用）
+#   首次：从 nsh v0.6.1 发行包的 nsh-embed-android.zip 取 nsh.aar，
+#   放到 batch-scanner/nshApp/androidHost/app/libs/
+powershell -ExecutionPolicy Bypass -File batch-scanner/nshApp/tools/build.ps1
+# 等价的两步：
+#   cd batch-scanner/nshApp/embed; nsh check .; nsh build . --release --out ../androidHost/app/src/main/assets/nsh
+#   cd ../androidHost; .\gradlew.bat assembleDebug   # 发布单包：assembleRelease -Puniversal=true
+
+# 旧 Compose 版（参考）与共用 Kotlin 测试
 cd batch-scanner
-.\gradlew.bat :shared:jvmTest :androidApp:testDebugUnitTest :androidApp:assembleDebug
+.\gradlew.bat :shared:jvmTest :androidApp:testDebugUnitTest
 ```
 
-Android 部分需要 JDK 17 与 Android SDK（`batch-scanner/local.properties` 里的 `sdk.dir`）。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
+Android 部分需要 JDK 17、Android SDK 35 和 nsh 0.6.1（`batch-scanner/local.properties` 里的 `sdk.dir`）。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
 
 ## 注意
 

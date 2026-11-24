@@ -40,10 +40,10 @@ android {
         }
     }
 
-    // 每条 ABI 一个 APK：debug 也分包，模拟器只装 x86_64，安装快、体积小。
+    // 默认每条 ABI 一个 APK（模拟器只装 x86_64，安装快）；发布单包时加 -Puniversal=true。
     splits {
         abi {
-            isEnable = true
+            isEnable = !providers.gradleProperty("universal").isPresent
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = false
@@ -77,6 +77,9 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // NSH 的 libnsh.so 未 strip、体积大；压缩进 APK（安装时解压），
+        // 单包 universal 才不会到 200MB 以上。
+        jniLibs.useLegacyPackaging = true
     }
 }
 
