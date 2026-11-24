@@ -3,6 +3,7 @@
 //! 阶段一：页面框架与导航；XLSX、BLUFI、相机、BLE 逐步接入。
 
 pub mod ble_selftest;
+pub mod camera;
 pub mod blufi;
 pub mod jni_bridge;
 pub mod numbering;
@@ -108,6 +109,13 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
             }))
             .child(primary_button("BLE 自检（扫描 3 秒）", move || {
                 let text = ble_selftest::run();
+                jni_result.set(text);
+            }))
+            .child(primary_button("相机枚举自检", move || {
+                let text = match camera::probe() {
+                    Ok(count) => format!("camera2ndk ok：相机 {count} 台"),
+                    Err(error) => format!("camera2ndk 失败：{error}"),
+                };
                 jni_result.set(text);
             }))
             .child(primary_button("申请蓝牙权限", move || {
