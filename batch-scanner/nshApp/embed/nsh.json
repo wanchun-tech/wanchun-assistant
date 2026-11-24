@@ -30,7 +30,7 @@
       "ble.scan.stop",
       "ble.provision",
       "wifi.scan",
-      "camera.scan",
+      "camera.photo",
       "perm.request",
       "catalog.get"
     ],

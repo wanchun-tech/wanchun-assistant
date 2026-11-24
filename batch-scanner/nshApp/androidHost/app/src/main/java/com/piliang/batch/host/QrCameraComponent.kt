@@ -100,6 +100,11 @@ class QrCameraComponent(private val nsh: NshComponentContext) : NshComponent {
             if (destroyed) return@addListener
             try {
                 val cameraProvider = future.get()
+                // 没有可用相机（模拟器常见）就别绑了，直接回一句可读的失败。
+                if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                    nsh.emit("error", mapOf("message" to "这台设备没有可用的后置相机，改用手动输入或拍照识别"))
+                    return@addListener
+                }
                 provider = cameraProvider
                 val usePreview = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
                 val imageAnalysis = ImageAnalysis.Builder()
