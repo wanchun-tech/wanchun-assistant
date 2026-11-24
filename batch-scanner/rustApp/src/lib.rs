@@ -2,6 +2,7 @@
 //!
 //! 阶段一：页面框架与导航；XLSX、BLUFI、相机、BLE 逐步接入。
 
+pub mod ble_selftest;
 pub mod blufi;
 pub mod jni_bridge;
 pub mod numbering;
@@ -104,6 +105,10 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
             .child(primary_button("测试 JNI 通道", move || {
                 let probe = jni_bridge::probe();
                 jni_result.set(probe.message);
+            }))
+            .child(primary_button("BLE 自检（扫描 3 秒）", move || {
+                let text = ble_selftest::run();
+                jni_result.set(text);
             }))
             .child(primary_button("申请蓝牙权限", move || {
                 let requested = jni_bridge::request_permissions(&[

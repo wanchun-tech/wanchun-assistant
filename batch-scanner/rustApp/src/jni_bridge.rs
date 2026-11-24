@@ -121,7 +121,7 @@ pub fn request_permissions(_permissions: &[&str]) -> bool {
 }
 
 #[cfg(target_os = "android")]
-fn created_vms() -> Option<jni::JavaVM> {
+pub(crate) fn created_vms() -> Option<jni::JavaVM> {
     use std::ffi::{c_char, c_int, c_void};
 
     unsafe extern "C" {
@@ -176,7 +176,7 @@ fn current_application(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObjec
 }
 
 #[cfg(target_os = "android")]
-fn current_activity(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObject<'static>> {
+pub(crate) fn current_activity(env: &mut jni::JNIEnv<'_>) -> Option<jni::objects::JObject<'static>> {
     use jni::objects::JValue;
 
     // ActivityThread.currentActivityThread().mActivities (ArrayMap) -> values() -> iterator
