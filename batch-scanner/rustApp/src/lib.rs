@@ -6,6 +6,7 @@ pub mod ble_selftest;
 pub mod camera;
 pub mod blufi;
 pub mod jni_bridge;
+pub mod qr;
 pub mod numbering;
 pub mod table;
 mod ui;
@@ -138,6 +139,9 @@ fn provision_page(tab: Signal<u32>) -> impl IntoElement {
                     None => view().into_element(),
                 },
             ))
+            .child(primary_button("二维码图片解码自检", move || {
+                jni_result.set(qr::self_test());
+            }))
             .child(primary_button("申请蓝牙/相机权限", move || {
                 let requested = jni_bridge::request_permissions(&[
                     "android.permission.BLUETOOTH_SCAN",
