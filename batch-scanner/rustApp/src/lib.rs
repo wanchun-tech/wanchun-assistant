@@ -9,6 +9,7 @@ pub mod blufi;
 pub mod jni_bridge;
 pub mod qr;
 pub mod numbering;
+pub mod store;
 pub mod table;
 mod ui;
 
