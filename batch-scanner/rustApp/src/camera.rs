@@ -371,28 +371,34 @@ mod android {
     }
 
     pub fn start_preview() -> Result<(), String> {
-        if super::is_streaming() {
+        static CAMERA: Mutex<()> = Mutex::new(());
+        let mut guard = super::preview_slot()
+            .lock()
+            .map_err(|_| "preview 锁失败".to_owned())?;
+        if guard.is_some() {
             return Ok(());
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let latest: Arc<Mutex<Option<(u32, u32, Arc<[u8]>)>>> = Arc::new(Mutex::new(None));
         let code: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-        {
-            let mut guard = super::preview_slot()
-                .lock()
-                .map_err(|_| "preview 锁失败".to_owned())?;
-            *guard = Some(super::Preview {
-                stop: stop.clone(),
-                frames: frames.clone(),
-                latest: latest.clone(),
-                code: code.clone(),
-            });
-        }
+        *guard = Some(super::Preview {
+            stop: stop.clone(),
+            frames: frames.clone(),
+            latest: latest.clone(),
+            code: code.clone(),
+        });
         std::thread::spawn(move || {
-            let result = run_preview(stop, frames, latest, code);
-            if let Err(error) = result {
+            let _camera = CAMERA.lock().expect("camera lock");
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            if let Err(error) = run_preview(stop.clone(), frames, latest, code) {
                 crate::alog::info("wanchun-cam", &format!("预览线程结束：{error}"));
+                let mut guard = super::preview_slot().lock().expect("preview lock");
+                if guard.as_ref().is_some_and(|preview| Arc::ptr_eq(&preview.stop, &stop)) {
+                    guard.take();
+                }
             }
         });
         Ok(())
@@ -522,21 +528,24 @@ mod android {
             ACameraDevice_createCaptureRequest(device, 1, &mut request);
             ACaptureRequest_addTarget(request, target);
 
-            if created == 0 && !session.is_null() {
+            let started = if created == 0 && !session.is_null() {
                 let mut requests = [request];
-                let mut sequence = 0i32;
+                let mut sequence = 0;
                 ACameraCaptureSession_setRepeatingRequest(
                     session,
                     std::ptr::null(),
                     1,
                     requests.as_mut_ptr(),
                     &mut sequence,
-                );
-            }
+                )
+            } else {
+                created
+            };
 
-            crate::alog::info("wanchun-cam", "预览已启动（640x480 YUV → RGBA）");
-            while !stop.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(50));
+            if started == 0 && !session.is_null() {
+                while !stop.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
             crate::alog::info(
                 "wanchun-cam",
@@ -546,7 +555,7 @@ mod android {
                 ),
             );
 
-            if created == 0 {
+            if !session.is_null() {
                 ACameraCaptureSession_close(session);
             }
             ACaptureRequest_free(request);
@@ -555,6 +564,9 @@ mod android {
             ACaptureSessionOutputContainer_free(container);
             ACameraDevice_close(device);
             ACameraManager_delete(manager);
+            if started != 0 || session.is_null() {
+                return Err(format!("相机预览启动失败（状态 {started}）"));
+            }
             Ok(())
         }
     }

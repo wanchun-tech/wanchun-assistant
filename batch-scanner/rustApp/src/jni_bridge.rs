@@ -156,11 +156,16 @@ pub(crate) fn created_vms() -> Option<jni::JavaVM> {
 /// App 私有目录 `files/`，表格数据放在它下面的 offline_tables。
 #[cfg(target_os = "android")]
 pub fn files_dir() -> Option<String> {
+    private_dir("getFilesDir")
+}
+
+#[cfg(target_os = "android")]
+fn private_dir(method: &str) -> Option<String> {
     let vm = created_vms()?;
     let mut env = vm.attach_current_thread().ok()?;
     let activity = current_activity(&mut env)?;
     let file = env
-        .call_method(&activity, "getFilesDir", "()Ljava/io/File;", &[])
+        .call_method(&activity, method, "()Ljava/io/File;", &[])
         .ok()?
         .l()
         .ok()?;
@@ -180,6 +185,137 @@ pub fn files_dir() -> Option<String> {
 
 #[cfg(not(target_os = "android"))]
 pub fn files_dir() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "android")]
+pub fn cache_dir() -> Option<String> {
+    private_dir("getCacheDir")
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn cache_dir() -> Option<String> {
+    None
+}
+
+pub async fn share_xlsx(path: std::path::PathBuf) -> Result<(), nsh_core::share::ShareError> {
+    nsh_core::element::share(nsh_core::share::ShareRequest::new().file(path)).await?;
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+static EXPORT_RESULT: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<bool, String>>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "android")]
+pub async fn save_xlsx(path: std::path::PathBuf) -> Result<bool, String> {
+    use jni::objects::JClass;
+    use jni::{NativeMethod, errors::Error};
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    {
+        let mut pending = EXPORT_RESULT.lock().unwrap();
+        if pending.is_some() {
+            let _ = std::fs::remove_file(path);
+            return Err("已有文件正在导出".to_owned());
+        }
+        *pending = Some(send);
+    }
+
+    let start = || -> Result<(), Error> {
+        let vm = created_vms().ok_or(Error::NullPtr("JavaVM"))?;
+        let mut env = vm.attach_current_thread()?;
+        let result = env.with_local_frame(16, |env| {
+            let activity = current_activity(env).ok_or(Error::NullPtr("Activity"))?;
+            let loader = env
+                .call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+                .l()?;
+            let name = env.new_string("com.piliang.batch.rusthost.ExportDocument")?;
+            let class = JClass::from(
+                env.call_method(
+                    loader,
+                    "loadClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    &[(&name).into()],
+                )?
+                .l()?,
+            );
+            env.register_native_methods(
+                &class,
+                &[NativeMethod {
+                    name: "nativeResult".into(),
+                    sig: "(ZLjava/lang/String;)V".into(),
+                    fn_ptr: export_result as *mut std::ffi::c_void,
+                }],
+            )?;
+            let source = env.new_string(path.to_string_lossy())?;
+            env.call_static_method(
+                class,
+                "start",
+                "(Landroid/app/Activity;Ljava/lang/String;)V",
+                &[(&activity).into(), (&source).into()],
+            )?;
+            Ok(())
+        });
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    };
+    if let Err(error) = start() {
+        EXPORT_RESULT.lock().unwrap().take();
+        let _ = std::fs::remove_file(path);
+        return Err(format!("无法启动安卓文件导出：{error}"));
+    }
+    receive.await.map_err(|_| "未收到文件导出结果".to_owned())?
+}
+
+#[cfg(target_os = "android")]
+extern "system" fn export_result(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    saved: jni::sys::jboolean,
+    error: jni::objects::JString<'_>,
+) {
+    let result = if error.is_null() {
+        Ok(saved != 0)
+    } else {
+        Err(match env.get_string(&error) {
+            Ok(text) => text.into(),
+            Err(error) => error.to_string(),
+        })
+    };
+    if let Some(send) = EXPORT_RESULT.lock().unwrap().take() {
+        let _ = send.send(result);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub async fn save_xlsx(_path: std::path::PathBuf) -> Result<bool, String> {
+    Err("系统文件导出仅支持安卓".to_owned())
+}
+
+#[cfg(target_os = "android")]
+pub fn camera_permission_granted() -> Option<bool> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let application = current_application(&mut env)?;
+    let permission = env.new_string("android.permission.CAMERA").ok()?;
+    let result = env
+        .call_method(
+            application,
+            "checkSelfPermission",
+            "(Ljava/lang/String;)I",
+            &[(&permission).into()],
+        )
+        .ok()?
+        .i()
+        .ok()?;
+    Some(result == 0)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn camera_permission_granted() -> Option<bool> {
     None
 }
 

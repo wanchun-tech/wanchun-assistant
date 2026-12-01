@@ -12,7 +12,7 @@ param(
     [string]$Abi = "arm64-v8a",
     [string]$OutDir = "",
     # 真机预览包：换个包名就能和已装的正式版共存
-    [string]$ApplicationId = "com.piliang.batch",
+    [string]$ApplicationId = "com.piliang.batch.preview",
     [string]$Name = ""
 )
 
@@ -43,11 +43,25 @@ $out = if ($OutDir) { $OutDir } else { Join-Path $root ".nsh\out-$Abi" }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $work = Join-Path $root ".nsh\apktool-$Abi"
 
+$platform = Get-ChildItem "$sdk\platforms" -Directory |
+    Where-Object { $_.Name -match '^android-\d+$' -and (Test-Path (Join-Path $_.FullName "android.jar")) } |
+    Sort-Object { [int]($_.Name -replace '^android-', '') } -Descending |
+    Select-Object -First 1
+if (-not $platform) { throw "找不到 Android SDK 平台的 android.jar" }
+$javac = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\javac.exe" } else { "javac" }
+$jar = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\jar.exe" } else { "jar" }
+$classes = Join-Path $root ".nsh\export-host-classes"
+New-Item -ItemType Directory -Force -Path $classes | Out-Null
+& $javac --release 8 -classpath (Join-Path $platform.FullName "android.jar") -d $classes (Join-Path $root "android\ExportDocument.java")
+if ($LASTEXITCODE -ne 0) { throw "编译安卓文件导出桥接失败" }
+& $jar --create --file (Join-Path $root ".nsh\export-host.jar") -C $classes "com/piliang/batch/rusthost/ExportDocument.class"
+if ($LASTEXITCODE -ne 0) { throw "生成安卓文件导出桥接库失败" }
+
 Write-Host "==> nsh package ($Abi)" -ForegroundColor Cyan
 Push-Location $root
 try {
     $packageArgs = @("package", "--target", "android", "--abi", $Abi, "-o", $out)
-    if ($ApplicationId -ne "com.piliang.batch") { $packageArgs += @("--id", $ApplicationId) }
+    $packageArgs += @("--id", $ApplicationId)
     if ($Name) { $packageArgs += @("--name", $Name) }
     & nsh @packageArgs
     if ($LASTEXITCODE -ne 0) { throw "nsh package 失败" }
@@ -85,11 +99,11 @@ if ($missing.Count -gt 0) {
 }
 
 Write-Host "==> apktool b" -ForegroundColor Cyan
-$unsigned = Join-Path $root ".nsh\out-$Abi\patched-unsigned.apk"
+$unsigned = Join-Path $out "patched-unsigned.apk"
 & $java -jar $apktool b $work -o $unsigned | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "apktool b 失败" }
 
-$aligned = Join-Path $root ".nsh\out-$Abi\patched-aligned.apk"
+$aligned = Join-Path $out "patched-aligned.apk"
 & "$buildTools\zipalign.exe" -P 16 -f 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
 
@@ -111,7 +125,10 @@ $badging = & "$buildTools\aapt2.exe" dump badging $final
 $packageLine = ($badging | Select-String "^package:").ToString()
 $abiLine = ($badging | Select-String "native-code:").ToString()
 if ($packageLine -notmatch [regex]::Escape("name='$ApplicationId'")) { throw "包名不对：$packageLine" }
-if ($abiLine -notmatch $Abi) { throw "ABI 不对：$abiLine" }
+$config = Get-Content (Join-Path $root "nsh.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($packageLine -notmatch [regex]::Escape("versionName='$($config.version)'") -or
+    $packageLine -notmatch [regex]::Escape("versionCode='$($config.build)'")) { throw "APK 版本不对：$packageLine" }
+if ($abiLine.Trim() -ne "native-code: '$Abi'") { throw "ABI 不对：$abiLine" }
 
 $size = (Get-Item $final).Length
 $sha = (Get-FileHash $final -Algorithm SHA256).Hash.ToLower()
