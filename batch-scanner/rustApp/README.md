@@ -51,3 +51,8 @@ binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how
 ```sh
 curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
 ```
+## 安卓更新附件
+
+发下一版时递增 `nsh.json` 的 `build`，并更新 `version`。打包脚本在最终签名的 APK 旁生成同名的 `.apk.json`，记录版本名、安卓版本号和 SHA-256。
+
+每种架构的 APK 和对应元数据必须原名上传到同一个 GitHub 发行版本。正式版使用 `com.piliang.batch`，附件放在正式发布中。预览版使用 `com.piliang.batch.preview`，文件名带 `-preview`，附件放在标记为预发布的版本中。两个通道各自按安卓版本号递增发布，升级包继续使用对应已安装版本的签名。

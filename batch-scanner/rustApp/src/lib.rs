@@ -48,6 +48,7 @@ pub fn App() -> impl IntoElement {
                     .otherwise(move || provision_page::render(tab)),
             ),
         )
+        .child(update_bar())
         .child(
             view()
                 .w_full()
@@ -58,5 +59,81 @@ pub fn App() -> impl IntoElement {
                 .pb_2()
                 .child(tab_button("批量入库", tab, 0))
                 .child(tab_button("批量配网", tab, 1)),
+        )
+}
+
+#[cfg(not(target_os = "android"))]
+fn update_bar() -> impl IntoElement {
+    view()
+}
+
+#[cfg(target_os = "android")]
+fn update_bar() -> impl IntoElement {
+    static STARTUP_CHECK: std::sync::Once = std::sync::Once::new();
+    let busy = signal(false);
+    let version = signal(String::new());
+    let notice = signal(String::new());
+    let run = move |install, manual| {
+        if busy.get() {
+            return;
+        }
+        busy.set(true);
+        if manual {
+            let message = if install {
+                "正在下载更新…"
+            } else {
+                "正在检查更新…"
+            };
+            notice.set(message.to_owned());
+        }
+        spawn(async move {
+            if !install {
+                version.set(String::new());
+            }
+            match jni_bridge::app_update(install).await {
+                Ok(message) if install => notice.set(message),
+                Ok(found) => {
+                    if !found.is_empty() {
+                        notice.set(format!("发现新版本 {found}"));
+                    } else if manual {
+                        notice.set("已是当前通道的最新版本".to_owned());
+                    }
+                    version.set(found);
+                }
+                Err(error) if manual => {
+                    let action = if install { "更新" } else { "检查更新" };
+                    notice.set(format!("{action}失败：{error}"));
+                }
+                Err(_) => {}
+            }
+            busy.set(false);
+        });
+    };
+    STARTUP_CHECK.call_once(|| run(false, false));
+
+    view()
+        .px_4()
+        .gap_1()
+        .child(when(
+            move || !notice.get().is_empty(),
+            move || text(move || notice.get()).text_size(px(12.0)),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .child(ui::primary_button("检查更新", move || run(false, true))),
+                )
+                .child(when(
+                    move || !version.get().is_empty(),
+                    move || {
+                        view()
+                            .flex_1()
+                            .child(ui::primary_button("更新", move || run(true, true)))
+                    },
+                )),
         )
 }

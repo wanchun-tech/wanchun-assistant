@@ -204,12 +204,75 @@ pub async fn share_xlsx(path: std::path::PathBuf) -> Result<(), nsh_core::share:
 }
 
 #[cfg(target_os = "android")]
+fn host_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    context: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<jni::objects::JClass<'local>> {
+    let loader = env
+        .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+        .l()?;
+    let name = env.new_string("com.piliang.batch.rusthost.ExportDocument")?;
+    Ok(env
+        .call_method(
+            loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[(&name).into()],
+        )?
+        .l()?
+        .into())
+}
+
+#[cfg(target_os = "android")]
+pub async fn app_update(install: bool) -> Result<String, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<String, String> {
+            let vm = created_vms().ok_or("无法连接安卓宿主")?;
+            let mut env = vm
+                .attach_current_thread()
+                .map_err(|error| error.to_string())?;
+            let result = env.with_local_frame(16, |env| {
+                use jni::errors::Error;
+
+                let context = current_application(env).ok_or(Error::NullPtr("Application"))?;
+                let class = host_class(env, &context)?;
+                let value = env.call_static_method(
+                    class,
+                    "update",
+                    "(Landroid/content/Context;Z)Ljava/lang/String;",
+                    &[
+                        (&context).into(),
+                        jni::objects::JValue::Bool(u8::from(install)),
+                    ],
+                )?;
+                let value = jni::objects::JString::from(value.l()?);
+                Ok::<String, Error>(env.get_string(&value)?.into())
+            });
+            result.map_err(|error| {
+                if matches!(error, jni::errors::Error::JavaException) {
+                    let cause = env.exception_occurred();
+                    let _ = env.exception_clear();
+                    if let Ok(cause) = cause {
+                        if let Ok(message) = call_string(&mut env, cause.as_ref(), "toString") {
+                            return message;
+                        }
+                    }
+                }
+                error.to_string()
+            })
+        })();
+        let _ = send.send(result);
+    });
+    receive.await.map_err(|_| "安卓更新任务已结束".to_owned())?
+}
+
+#[cfg(target_os = "android")]
 static EXPORT_RESULT: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<bool, String>>>> =
     std::sync::Mutex::new(None);
 
 #[cfg(target_os = "android")]
 pub async fn save_xlsx(path: std::path::PathBuf) -> Result<bool, String> {
-    use jni::objects::JClass;
     use jni::{NativeMethod, errors::Error};
 
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -227,19 +290,7 @@ pub async fn save_xlsx(path: std::path::PathBuf) -> Result<bool, String> {
         let mut env = vm.attach_current_thread()?;
         let result = env.with_local_frame(16, |env| {
             let activity = current_activity(env).ok_or(Error::NullPtr("Activity"))?;
-            let loader = env
-                .call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
-                .l()?;
-            let name = env.new_string("com.piliang.batch.rusthost.ExportDocument")?;
-            let class = JClass::from(
-                env.call_method(
-                    loader,
-                    "loadClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;",
-                    &[(&name).into()],
-                )?
-                .l()?,
-            );
+            let class = host_class(env, &activity)?;
             env.register_native_methods(
                 &class,
                 &[NativeMethod {

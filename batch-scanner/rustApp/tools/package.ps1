@@ -52,9 +52,9 @@ $javac = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\javac.exe" } else {
 $jar = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\jar.exe" } else { "jar" }
 $classes = Join-Path $root ".nsh\export-host-classes"
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
-& $javac --release 8 -classpath (Join-Path $platform.FullName "android.jar") -d $classes (Join-Path $root "android\ExportDocument.java")
+& $javac --release 8 -encoding UTF-8 -classpath (Join-Path $platform.FullName "android.jar") -d $classes (Join-Path $root "android\ExportDocument.java")
 if ($LASTEXITCODE -ne 0) { throw "编译安卓文件导出桥接失败" }
-& $jar --create --file (Join-Path $root ".nsh\export-host.jar") -C $classes "com/piliang/batch/rusthost/ExportDocument.class"
+& $jar --create --file (Join-Path $root ".nsh\export-host.jar") -C $classes "com/piliang/batch/rusthost"
 if ($LASTEXITCODE -ne 0) { throw "生成安卓文件导出桥接库失败" }
 
 Write-Host "==> nsh package ($Abi)" -ForegroundColor Cyan
@@ -78,6 +78,10 @@ if ($LASTEXITCODE -ne 0) { throw "apktool d 失败" }
 $manifestPath = Join-Path $work "AndroidManifest.xml"
 $manifest = Get-Content $manifestPath -Raw -Encoding UTF8
 $permissions = @(
+    '<uses-permission android:name="android.permission.INTERNET"/>',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',
+    ('<permission android:name="{0}.UPDATE_RESULT" android:protectionLevel="signature"/>' -f $ApplicationId),
+    ('<uses-permission android:name="{0}.UPDATE_RESULT"/>' -f $ApplicationId),
     '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
@@ -88,13 +92,13 @@ $permissions = @(
     '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>'
 )
 $missing = $permissions | Where-Object {
-    $name = [regex]::Match($_, 'android:name="([^"]+)"').Groups[1].Value
-    $manifest -notmatch [regex]::Escape("android:name=`"$name`"")
+    $declaration = [regex]::Match($_, '^<[^ ]+ android:name="[^"]+"').Value
+    $manifest -notmatch [regex]::Escape($declaration)
 }
 if ($missing.Count -gt 0) {
     Write-Host "==> 补 $($missing.Count) 条权限声明" -ForegroundColor Cyan
     $block = ($missing | ForEach-Object { "    $_" }) -join "`n"
-    $manifest = $manifest -replace '(?m)^(\s*)<queries>', "$block`n`$1<queries>"
+    $manifest = $manifest.Replace('</manifest>', "$block`n</manifest>")
     Set-Content -Path $manifestPath -Value $manifest -Encoding UTF8 -NoNewline
 }
 
@@ -132,6 +136,11 @@ if ($abiLine.Trim() -ne "native-code: '$Abi'") { throw "ABI 不对：$abiLine" }
 
 $size = (Get-Item $final).Length
 $sha = (Get-FileHash $final -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText("$final.json", (@{
+    version = $config.version
+    versionCode = $config.build
+    sha256 = $sha
+} | ConvertTo-Json))
 Write-Host ""
 Write-Host "OK  $final" -ForegroundColor Green
 Write-Host "    $packageLine"
