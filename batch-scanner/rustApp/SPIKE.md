@@ -69,10 +69,12 @@ nsh package 不经过 Gradle，这一点也需实测。
 | 配网调度（并发 1–5、重试、统计、报告、记录 1000） | 完成 | `tests/provision.rs` 10 |
 | 批量入库页（导入 / 手输 / 确认 / 撤销 / 持久化） | 完成 | 设备上验过 |
 | 相机取帧与实时预览（rgba 推帧） | 完成 | 设备上验过 |
-| 配网页（清单点选 / 扫描筛选 / 单台 / 批量 / 记录） | 进行中 | — |
+| BLUFI 会话（blec 连接 / 订阅 / 写特征 / 超时） | 完成，待真机 | `tests/blufi_session.rs` 4 |
+| 配网设置与记录落盘（settings.json / history.json） | 完成 | `tests/provision_store.rs` 4 |
+| 配网页（WiFi 设置 / 清单 / 扫描 / 单台 / 批量 / 进度 / 记录 / 自检） | 完成，待真机 | — |
 | 建表弹窗、分享与导出入口 | 待做 | — |
 | 扫码接入入库页（相机码 → 手输框） | 待做 | — |
-| XLSX 完整导出（样式 / 多表 / sharedStrings / 合并单元格） | 待补测试 | — |
+| XLSX 导出保留样式与 sharedStrings | 完成 | `tests/xlsx_export.rs` 4 |
 | 数据迁移（读 0.6.0 的 offline_tables） | 待补测试 | — |
 
 ## 待联调清单（需要真机或专用模拟器）
@@ -83,3 +85,9 @@ nsh package 不经过 Gradle，这一点也需实测。
 4. **BLE 并发 1–5 真机行为**：多台同时配网的稳定性与失败重试。
 5. **16KB 页设备**：仅做了 `zipalign -P 16` 校验，未在 16KB 页真机安装。
 6. **覆盖升级 0.6.0**：包名一致、签名一致，未在真机做过覆盖安装（模拟器验过同包名升级）。
+
+## 构建环境提示
+
+nsh CLI 已升到 0.7.2，NSS 依赖必须同步到 0.7.2，否则 `nsh package` 直接拒包
+（`these dependencies are built for another nsh`）。0.7.2 与 0.6.1 的元素 API 无差异，
+换版本号即可编译。打包命令见 `tools/package.ps1`。
