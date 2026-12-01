@@ -86,3 +86,43 @@ fn delete_removes_source() {
     store.delete(&table.id).expect("delete");
     assert!(!path.exists());
 }
+
+/// 0.6.0（Kotlin 版）写出的 index.json：camelCase 字段 + 未知字段，升级后必须照读不误。
+#[test]
+fn reads_index_written_by_legacy_kotlin_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::new(dir.path().join("offline_tables"));
+    store.ensure().expect("ensure");
+    std::fs::write(
+        store.index_path(),
+        r#"[
+  {
+    "id": "1755000000000-3f2b1c4d-aaaa-bbbb-cccc-ddddeeeeffff",
+    "name": "旧版表格.xlsx",
+    "sheetName": "设备登记",
+    "sheetPath": "xl/worksheets/sheet1.xml",
+    "hasBeds": true,
+    "importedAt": 1755000000000,
+    "legacyFlag": true,
+    "slots": [
+      {"sheet":"设备登记","row":2,"column":3,"room":"01","bed":"01床","deviceId":"X1_OLD0001","raw":"X1_OLD0001","createdAt":1755000000001},
+      {"sheet":"设备登记","row":3,"column":3,"room":"01","bed":"02床","deviceId":"","raw":"","createdAt":0}
+    ]
+  }
+]"#,
+    )
+    .expect("write legacy index");
+
+    let loaded = store.load();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].name, "旧版表格.xlsx");
+    assert_eq!(loaded[0].slots.len(), 2);
+    assert_eq!(loaded[0].filled(), 1);
+    assert_eq!(loaded[0].slots[0].device_id, "X1_OLD0001");
+    assert_eq!(loaded[0].next_slot().map(|slot| slot.label()), Some("01 房间 · 02床".to_owned()));
+
+    // 再存一次后仍然是同一份数据（写回不丢字段）
+    store.save(&loaded).expect("save");
+    let again = store.load();
+    assert_eq!(again[0], loaded[0]);
+}

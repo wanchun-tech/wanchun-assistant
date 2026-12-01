@@ -566,71 +566,204 @@ pub fn export_workbook(source: &[u8], table: &Table) -> Result<Vec<u8>, String> 
     Ok(output.finish().map_err(|error| error.to_string())?.into_inner())
 }
 
-/// 把一行里的目标单元格写成文本（inlineStr）；没有该单元格时按列顺序插入。
+/// 把目标单元格写成文本（inlineStr）：保留原有样式等属性、丢掉旧值与类型。
 fn write_cell(sheet_xml: &str, row: u32, column: u32, value: &str) -> String {
-    let row_open = format!("<row r=\"{row}\"");
-    let Some(row_start) = sheet_xml.find(&row_open) else {
-        return sheet_xml.to_owned();
-    };
-    let Some(row_end_offset) = sheet_xml[row_start..].find("</row>") else {
-        return sheet_xml.to_owned();
-    };
-    let row_end = row_start + row_end_offset;
-    let cell_xml = format!(
-        "<c r=\"{}{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-        column_ref(column),
-        row,
+    let reference = format!("{}{}", column_ref(column), row);
+    let inner = format!(
+        "<is><t xml:space=\"preserve\">{}</t></is>",
         escape_xml(value)
     );
-    let reference = format!("{}{}", column_ref(column), row);
+    let new_cell = format!("<c r=\"{reference}\" t=\"inlineStr\">{inner}</c>");
 
-    // 找这一行里同列引用（兼容自闭合 <c .../> 与 <c ...>…</c>）
-    let row_body = &sheet_xml[row_start..row_end];
-    if let Some(found) = row_body.find(&format!("r=\"{reference}\"")) {
-        let cell_start = row_start + row_body[..found].rfind('<').unwrap_or(0);
-        let after = &sheet_xml[cell_start..row_end];
-        let cell_end = if let Some(self_close) = after.find("/>") {
-            if let Some(tag_close) = after.find('>') {
-                if tag_close < self_close {
-                    let close = after.find("</c>").unwrap_or(tag_close);
-                    cell_start + close + 4
-                } else {
-                    cell_start + self_close + 2
-                }
-            } else {
-                cell_start + self_close + 2
-            }
-        } else {
-            cell_start + after.find("</c>").unwrap_or(0) + 4
-        };
-        let mut out = String::with_capacity(sheet_xml.len() + cell_xml.len());
-        out.push_str(&sheet_xml[..cell_start]);
-        out.push_str(&cell_xml);
-        out.push_str(&sheet_xml[cell_end..]);
+    let Some((row_start, row_open_end)) = find_row(sheet_xml, row) else {
+        return insert_row(sheet_xml, row, &new_cell);
+    };
+    let row_open = &sheet_xml[row_start..row_open_end];
+
+    // <row r="5"/> 这种自闭合行：展开成带单元格的行。
+    if row_open.ends_with("/>") {
+        let mut out = String::with_capacity(sheet_xml.len() + new_cell.len() + 8);
+        out.push_str(&sheet_xml[..row_start]);
+        out.push_str(&row_open[..row_open.len() - 2]);
+        out.push('>');
+        out.push_str(&new_cell);
+        out.push_str("</row>");
+        out.push_str(&sheet_xml[row_open_end..]);
         return out;
     }
 
-    // 没有该单元格：插到行内合适位置（比目标列大的第一个单元格前）
+    let row_end = match sheet_xml[row_open_end..].find("</row>") {
+        Some(offset) => row_open_end + offset,
+        None => sheet_xml.len(),
+    };
+
+    // 找同一行里已有该列引用（sharedStr / 数字 / 自闭合都能覆盖）。
+    let mut cursor = row_open_end;
+    while let Some(found) = sheet_xml[cursor..row_end].find("<c") {
+        let at = cursor + found;
+        let Some(open_end) = tag_end(sheet_xml, at) else { break };
+        let open = &sheet_xml[at..open_end];
+        let end = cell_block_end(sheet_xml, at, open_end);
+        if attr(open, "r") == Some(reference.as_str()) {
+            let mut out = String::with_capacity(sheet_xml.len() + inner.len() + 32);
+            out.push_str(&sheet_xml[..at]);
+            out.push_str(&cell_open(open, &reference));
+            out.push_str(&inner);
+            out.push_str("</c>");
+            out.push_str(&sheet_xml[end..]);
+            return out;
+        }
+        cursor = end;
+    }
+
+    // 没有该单元格：按列顺序插进这一行。
     let mut insert_at = row_end;
-    let mut search = row_start;
-    while let Some(found) = sheet_xml[search..row_end].find("<c r=\"") {
-        let at = search + found;
-        let reference_start = at + 6;
-        let reference_end = sheet_xml[reference_start..]
-            .find('"')
-            .map(|offset| reference_start + offset)
-            .unwrap_or(reference_start);
-        let other = &sheet_xml[reference_start..reference_end];
-        if column_from_ref(other) > column {
+    let mut cursor = row_open_end;
+    while let Some(found) = sheet_xml[cursor..row_end].find("<c") {
+        let at = cursor + found;
+        let Some(open_end) = tag_end(sheet_xml, at) else { break };
+        let other = attr(&sheet_xml[at..open_end], "r").map(column_from_ref).unwrap_or(0);
+        if other > column {
             insert_at = at;
             break;
         }
-        search = at + 5;
+        cursor = cell_block_end(sheet_xml, at, open_end);
     }
 
-    let mut out = String::with_capacity(sheet_xml.len() + cell_xml.len());
+    let mut out = String::with_capacity(sheet_xml.len() + new_cell.len());
     out.push_str(&sheet_xml[..insert_at]);
-    out.push_str(&cell_xml);
+    out.push_str(&new_cell);
+    out.push_str(&sheet_xml[insert_at..]);
+    out
+}
+
+/// 单元格开标签：保留除 `t` 之外的属性（样式 `s` 等），再补 `t="inlineStr"`。
+fn cell_open(open: &str, reference: &str) -> String {
+    let mut out = String::from("<c");
+    for part in attributes(open) {
+        if part.starts_with("t=") || part.starts_with("r=") {
+            continue;
+        }
+        out.push(' ');
+        out.push_str(part);
+    }
+    out.push_str(&format!(" r=\"{reference}\" t=\"inlineStr\">"));
+    out
+}
+
+/// 标签里的属性（按空白分隔，引号内的空白不切）。
+fn attributes(tag: &str) -> Vec<&str> {
+    let body = tag
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim_end_matches('/');
+    let mut parts = Vec::new();
+    let mut start = None;
+    let mut quoted = false;
+    let mut skip_name = true;
+    for (index, ch) in body.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            c if c.is_whitespace() => {
+                if let Some(from) = start.take() {
+                    parts.push(&body[from..index]);
+                }
+                skip_name = false;
+            }
+            _ => {
+                if start.is_none() {
+                    if skip_name && parts.is_empty() {
+                        // 标签名本身（`c` / `row`），跳过
+                        start = None;
+                        skip_name = false;
+                        continue;
+                    }
+                    start = Some(index);
+                }
+            }
+        }
+    }
+    if let Some(from) = start {
+        parts.push(&body[from..]);
+    }
+    parts
+}
+
+fn tag_end(xml: &str, start: usize) -> Option<usize> {
+    let mut quoted = false;
+    for (offset, ch) in xml[start..].char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '>' if !quoted => return Some(start + offset + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 找到 `<row r="row"` 的开标签范围；`r` 精确匹配，避免 1 命中 12。
+fn find_row(xml: &str, row: u32) -> Option<(usize, usize)> {
+    let mut cursor = 0;
+    while let Some(found) = xml[cursor..].find("<row") {
+        let at = cursor + found;
+        let end = tag_end(xml, at)?;
+        let number = attr(&xml[at..end], "r").and_then(|value| value.parse::<u32>().ok());
+        if number == Some(row) {
+            return Some((at, end));
+        }
+        cursor = end;
+    }
+    None
+}
+
+fn cell_block_end(xml: &str, start: usize, open_end: usize) -> usize {
+    if xml[start..open_end].ends_with("/>") {
+        return open_end;
+    }
+    match xml[open_end..].find("</c>") {
+        Some(offset) => open_end + offset + 4,
+        None => open_end,
+    }
+}
+
+/// sheetData 里没有这一行：按行号顺序插入一行。
+fn insert_row(sheet_xml: &str, row: u32, cell: &str) -> String {
+    let Some(open_at) = sheet_xml.find("<sheetData") else {
+        return sheet_xml.to_owned();
+    };
+    let Some(open_end) = tag_end(sheet_xml, open_at) else {
+        return sheet_xml.to_owned();
+    };
+    let close = match sheet_xml[open_end..].find("</sheetData>") {
+        Some(offset) => open_end + offset,
+        None => sheet_xml.len(),
+    };
+
+    let mut insert_at = close;
+    let mut cursor = open_end;
+    while let Some(found) = sheet_xml[cursor..close].find("<row") {
+        let at = cursor + found;
+        let Some(end) = tag_end(sheet_xml, at) else { break };
+        let number = attr(&sheet_xml[at..end], "r").and_then(|value| value.parse::<u32>().ok());
+        if number.is_some_and(|value| value > row) {
+            insert_at = at;
+            break;
+        }
+        cursor = if sheet_xml[at..end].ends_with("/>") {
+            end
+        } else {
+            match sheet_xml[end..close].find("</row>") {
+                Some(offset) => end + offset + 6,
+                None => close,
+            }
+        };
+    }
+
+    let row_xml = format!("<row r=\"{row}\">{cell}</row>");
+    let mut out = String::with_capacity(sheet_xml.len() + row_xml.len());
+    out.push_str(&sheet_xml[..insert_at]);
+    out.push_str(&row_xml);
     out.push_str(&sheet_xml[insert_at..]);
     out
 }
