@@ -26,25 +26,37 @@ fn run_with_seconds(seconds: u64) -> String {
     }
 }
 
+/// 让 blec 的后端就位（embedded-dex → Kotlin）。幂等：后台线程首次调用即可。
 #[cfg(target_os = "android")]
-fn android_run(seconds: u64) -> String {
+pub fn init_backend() -> Result<(), String> {
     use crate::jni_bridge;
 
     let Some(vm) = jni_bridge::created_vms() else {
-        return "拿不到 JavaVM".to_owned();
+        return Err("拿不到 JavaVM".to_owned());
     };
     let Ok(mut env) = vm.attach_current_thread() else {
-        return "attach_current_thread 失败".to_owned();
+        return Err("attach_current_thread 失败".to_owned());
     };
     let Some(activity) = jni_bridge::current_activity(&mut env) else {
-        return "拿不到 Activity".to_owned();
+        return Err("拿不到 Activity".to_owned());
     };
-
-    // blec 需要 JavaVM + Context（这里直接用 Activity）；embedded-dex 负责加载它的 Kotlin。
     crate::alog::info("wanchun-ble", "init_with: 开始加载 blec 的 Kotlin 后端（embedded-dex）");
-    if let Err(error) = unsafe { blec::android::init_with(env.get_raw().cast(), activity.as_raw().cast()) } {
-        crate::alog::info("wanchun-ble", &format!("init_with 失败：{error}"));
-        return format!("blec::android::init_with 失败：{error}");
+    unsafe { blec::android::init_with(env.get_raw().cast(), activity.as_raw().cast()) }
+        .map_err(|error| {
+            crate::alog::info("wanchun-ble", &format!("init_with 失败：{error}"));
+            format!("blec::android::init_with 失败：{error}")
+        })
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn init_backend() -> Result<(), String> {
+    Err("非 Android 环境，BLE 不可用".to_owned())
+}
+
+#[cfg(target_os = "android")]
+fn android_run(seconds: u64) -> String {
+    if let Err(error) = init_backend() {
+        return error;
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()

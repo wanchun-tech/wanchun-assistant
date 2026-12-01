@@ -11,8 +11,8 @@ name = "nsh_app_app"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-nsh-core = "0.6.1"
-nsh-base = "0.6.1"
+nsh-core = "0.7.2"
+nsh-base = "0.7.2"
 env_logger = "0.11"
 rqrr = "0.11.0"
 zip = "9.8.2"
@@ -26,18 +26,19 @@ num-bigint = "0.4"
 serde = { version = "1.0.229", features = ["derive"] }
 jni = { version = "0.21", features = ["invocation"] }
 blec = { version = "0.20.0", features = ["embedded-dex"] }
-tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "macros", "sync"] }
 image = "0.25.10"
 qrcode = "0.15.0"
+uuid = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net", "sound"] }
+nsh-platform-linux = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net", "sound"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.6.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg"] }
+nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.6.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net"] }
+nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term", "websocket", "updater", "svg", "net"] }
 
 [dev-dependencies]
 image = "0.25.10"

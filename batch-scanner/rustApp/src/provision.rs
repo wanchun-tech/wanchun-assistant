@@ -202,7 +202,7 @@ pub fn report(tasks: &[Task], ssid: &str, now: &str) -> String {
 }
 
 /// 一条配网记录（时间 / 位置 / 编码 / 结果 / 说明 / WiFi / 尝试次数）。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     pub t: i64,
     pub code: String,
