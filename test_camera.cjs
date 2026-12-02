@@ -67,6 +67,11 @@ function setup({secure=true,deny=false,pending=false}={}){
 
   const switching=setup();await settle();await switching.run('startCamera()');await settle();
   assert.equal(switching.nodes.get('device').value,'00001234');
+  switching.context.window.confirm=()=>false;
+  switching.nodes.get('tableSelect').value='L4P.xlsx';await switching.nodes.get('tableSelect').onchange();
+  assert.equal(switching.nodes.get('device').value,'00001234');
+  assert.equal(switching.calls.filter(c=>c.url==='/api/tables/select').length,0);
+  switching.context.window.confirm=()=>true;
   switching.nodes.get('tableSelect').value='L4P.xlsx';await switching.nodes.get('tableSelect').onchange();await settle();
   assert.equal(switching.nodes.get('device').value,'');assert.equal(switching.nodes.get('raw').value,'');
   assert.equal(switching.stopped(),0,'切表应保留摄像头');assert.equal(switching.nodes.get('cameraPanel').hidden,false);

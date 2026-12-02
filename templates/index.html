@@ -49,7 +49,7 @@
     </section>
     <div>
       <section class="card"><h2>电脑上的 Excel</h2><p id="targetName" style="overflow-wrap:anywhere">{{ target }}</p><div id="sync" class="notice">正在连接电脑…</div><div class="actions" style="margin-top:16px"><a class="button secondary" href="/export.xlsx">下载当前表格</a><a class="button secondary" href="/summary.xlsx">下载设备汇总表</a><button type="button" class="secondary" id="refresh">刷新</button></div><p class="muted">请先保存并关闭 WPS / Excel 原表。每次确认仅填写对应房间或床位的设备编码。切换表格会清空待确认的扫码结果；各表的填写进度分别保留。设备汇总表汇总本目录所有设备表的房间、床位与设备编码（含待同步记录），只读生成，不改动原表。</p></section>
-      <section class="card"><h2>最近登记</h2><input id="search" placeholder="搜索设备 ID / 备注" aria-label="搜索记录"><div id="records" class="records"><p class="muted">正在读取记录…</p></div></section>
+      <section class="card"><h2>最近登记</h2><input id="search" placeholder="搜索房间、床位、设备 ID 或备注" aria-label="搜索记录"><div id="records" class="records"><p class="muted">正在读取记录…</p></div></section>
       <section class="card desktop-entry"><details id="entryDetails"><summary>手机连接入口 / 使用说明</summary><p class="muted">USB 连接时使用手机已打开的 127.0.0.1 页面，可以直接调用摄像头。Wi-Fi 连接可扫描下方入口；普通局域网 HTTP 地址仅支持拍照上传。</p><img class="qr" src="/entry-qr.png" alt="手机打开扫码登记页面的二维码"><a class="url" href="{{ lan_url }}">{{ lan_url }}</a><p class="muted">实时扫码会将画面定时发送到这台电脑识别，识别成功后暂停，确认登记后继续。请允许浏览器使用摄像头，并保持 USB 连接和电脑程序运行。</p></details></section>
     </div>
   </div>
@@ -135,6 +135,8 @@
     tablePickerOpen=false;
     if(busy){$('tableSelect').value=currentFile;return;}
     const name=$('tableSelect').value;if(name===currentFile)return;
+    const pending=$('device').value.trim();
+    if(pending && !window.confirm('设备尾号 '+pending.slice(-4)+' 尚未登记。放弃并切到「'+name+'」吗？')){ $('tableSelect').value=currentFile;return; }
     contextVersion++;
     clearPending();busy=true;ready=false;showPlacement();
     try{const data=await api('/api/tables/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,current_file:currentFile})});currentFile=data.current_file;message(data.message+'，请核对房间后开始扫码。','success');}

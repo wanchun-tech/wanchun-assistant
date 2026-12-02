@@ -28,6 +28,7 @@ const listText = signal("");
 const tasks = signal<M.Task[]>([]);
 const scanned = signal<M.ScanEntry[]>([]);
 const scanning = signal(false);
+const resultFilter = signal<"ALL" | "FAILED" | "NOT_FOUND">("ALL");
 const running = signal(false);
 const concurrency = signal(5);
 const retryOnce = signal(true);
@@ -285,6 +286,7 @@ function pickWifi(name: string) {
 }
 
 function loadList() {
+  resultFilter.set("ALL");
   const codes = M.parseCodes(listText());
   const next = codes.map<M.Task>((code) => ({
     code,
@@ -416,7 +418,7 @@ function requestSingle(entry: M.ScanEntry) {
   }
 }
 
-async function runBatch() {
+async function runBatch(selected?: string[], rescan = false) {
   if (running() || scanning()) return;
   if (ssid().trim() === "") {
     setMessage("请先填写 WiFi 名称（2.4G 频段）", true);
@@ -424,7 +426,16 @@ async function runBatch() {
   }
   running.set(true);
   try {
-    if (tasks().length === 0 || lastBatchFromScan()) {
+    if (rescan) {
+      scanned.set([]);
+      const end = await scanNow();
+      if (end.error) {
+        setMessage(end.error, true);
+        return;
+      }
+    }
+    if (!selected) resultFilter.set("ALL");
+    if (!selected && (tasks().length === 0 || lastBatchFromScan())) {
       const codes = M.parseCodes(listText());
       if (codes.length > 0) {
         tasks.set(
@@ -476,12 +487,13 @@ async function runBatch() {
     const found = scanned();
     tasks.set(
       tasks().map((task) => {
+        if (selected && !selected.includes(task.code)) return task;
         const upper = task.code.trim().toUpperCase();
         const flat = upper.replace(/_/g, "").replace(/-/g, "");
         const entry = found.find((item) => item.name.toUpperCase() === upper) ??
           found.find((item) => item.name.toUpperCase().replace(/_/g, "").replace(/-/g, "") === flat);
         if (!entry) {
-          if (task.status === "WAITING" || task.status === "NOT_FOUND") {
+          if (selected || task.status === "WAITING" || task.status === "NOT_FOUND") {
             return { ...task, status: "NOT_FOUND", message: "蓝牙没扫到，确认通电且在配网模式", device: "" };
           }
           return { ...task, device: "" };
@@ -495,9 +507,11 @@ async function runBatch() {
       }),
     );
 
-    const queue = tasks().filter((task) => task.device !== "");
+    const queue = tasks().filter((task) =>
+      task.device !== "" && task.status !== "SUCCESS" && (!selected || selected.includes(task.code)),
+    );
     if (queue.length === 0) {
-      appendLog("清单里的设备一台都没扫到");
+      appendLog("没有可配网的待处理设备");
       return;
     }
 
@@ -795,7 +809,16 @@ export function ProvisionPage() {
               </Hint>
               <TextButton c={c} label="复制结果" onPress={() => void copyResults()} />
             </Row>
-            <Each of={tasks()} key={(task) => task.code}>
+            <Row>
+              <Chip c={c} label="全部" selected={resultFilter() === "ALL"} onPress={() => resultFilter.set("ALL")} />
+              <Chip c={c} label={"失败 " + failedCount()} selected={resultFilter() === "FAILED"} onPress={() => resultFilter.set("FAILED")} />
+              <Chip c={c} label={"未扫到 " + missingCount()} selected={resultFilter() === "NOT_FOUND"} onPress={() => resultFilter.set("NOT_FOUND")} />
+            </Row>
+            <If when={resultFilter() === "NOT_FOUND" && missingCount() > 0}>
+              <OutlineButton c={c} label="重新扫描并配网" disabled={running() || scanning()}
+                onPress={() => void runBatch(tasks().filter((task) => task.status === "NOT_FOUND").map((task) => task.code), true)} />
+            </If>
+            <Each of={tasks().filter((task) => resultFilter() === "ALL" || task.status === resultFilter())} key={(task) => task.code}>
               {(task) => (
                 <Row style={{ paddingVertical: 3, alignItems: "flex-start" }}>
                   <View style={{ flex: 1 }}>
@@ -810,6 +833,9 @@ export function ProvisionPage() {
                     <Text style={{ fontSize: 12, fontWeight: "600", color: statusColor(c, task().status) }}>
                       {statusText(task())}
                     </Text>
+                    <If when={task().status === "FAILED"}>
+                      <TextButton c={c} label="重试这台" disabled={running() || scanning()} onPress={() => void runBatch([task().code])} />
+                    </If>
                     <If when={task().message !== ""}>
                       <Hint c={c} lines={2}>
                         {task().message}

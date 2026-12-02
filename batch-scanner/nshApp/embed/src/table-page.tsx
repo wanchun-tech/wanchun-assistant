@@ -392,6 +392,14 @@ export function BatchInventoryPage() {
                   gap: 2,
                 }}
               >
+                <Each of={recentOf(table()).slice(0, 1).filter((slot) => slot.createdAt > 0)} key={(slot) => String(slot.row)}>
+                  {(slot) => (
+                    <Row>
+                      <Text style={{ flex: 1, color: c.text }}>上一条：{M.slotLabel(slot())} · 设备尾号 {slot().deviceId.slice(-4)}</Text>
+                      <TextButton c={c} label="撤销上一条" disabled={busy()} onPress={() => void undoLast()} />
+                    </Row>
+                  )}
+                </Each>
                 <Text style={{ fontSize: 13, fontWeight: "600", color: nextOf(table()) ? c.tintText : c.sub }}>
                   下一录入位置
                 </Text>
@@ -505,11 +513,7 @@ export function BatchInventoryPage() {
                   disabled={busy() || scannedId() === "" || nextOf(table()) === null}
                   onPress={() => void confirmAssignment()}
                 />
-                <If when={filledOf(table()) > 0}>
-                  <Row style={{ justifyContent: "flex-end" }}>
-                    <TextButton c={c} label="撤销上一条" disabled={busy()} onPress={() => void undoLast()} />
-                  </Row>
-                </If>
+                
               </Card>
 
               <MessageBar c={c} text={messageText()} error={messageIsError()} />
