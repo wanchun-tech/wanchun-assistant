@@ -1,8 +1,8 @@
 {
   "name": "万椿设备调试助手",
   "id": "com.piliang.batch.preview",
-  "version": "0.7.1",
-  "build": 10,
+  "version": "0.7.2",
+  "build": 11,
   "rust": ".",
   "root": "App",
   "capabilities": {
