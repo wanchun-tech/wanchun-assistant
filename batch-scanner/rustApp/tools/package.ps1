@@ -99,8 +99,21 @@ if ($missing.Count -gt 0) {
     Write-Host "==> 补 $($missing.Count) 条权限声明" -ForegroundColor Cyan
     $block = ($missing | ForEach-Object { "    $_" }) -join "`n"
     $manifest = $manifest.Replace('</manifest>', "$block`n</manifest>")
-    Set-Content -Path $manifestPath -Value $manifest -Encoding UTF8 -NoNewline
 }
+
+$iconSource = Join-Path $root "android/wanchun_launcher.png"
+$drawableDir = Join-Path $work "res/drawable-xxxhdpi"
+New-Item -ItemType Directory -Force -Path $drawableDir | Out-Null
+Copy-Item -LiteralPath $iconSource -Destination (Join-Path $drawableDir "wanchun_launcher.png")
+
+$manifestXml = [System.Xml.XmlDocument]::new()
+$manifestXml.PreserveWhitespace = $true
+$manifestXml.LoadXml($manifest)
+$androidNamespace = "http://schemas.android.com/apk/res/android"
+$application = $manifestXml.SelectSingleNode("/manifest/application")
+$application.SetAttribute("icon", $androidNamespace, "@drawable/wanchun_launcher")
+$application.SetAttribute("roundIcon", $androidNamespace, "@drawable/wanchun_launcher")
+$manifestXml.Save($manifestPath)
 
 Write-Host "==> apktool b" -ForegroundColor Cyan
 $unsigned = Join-Path $out "patched-unsigned.apk"
