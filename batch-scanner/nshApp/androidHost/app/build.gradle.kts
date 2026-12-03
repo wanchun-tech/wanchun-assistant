@@ -12,7 +12,7 @@ val ciKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
 
 android {
     namespace = "com.piliang.batch.host"
-    compileSdk = 35
+    compileSdk = 36
     // nsh.aar 里的 libnsh.so 带符号表（约 76MB）；不指定 NDK 时 AGP 的
     // stripReleaseDebugSymbols 不会处理预编译库，release 包会大 20MB 以上。
     ndkVersion = "29.0.13846066"
@@ -88,13 +88,13 @@ android {
 
 dependencies {
     implementation(files("libs/nsh.aar"))
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-ktx:1.9.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("androidx.camera:camera-core:1.4.1")
-    implementation("androidx.camera:camera-camera2:1.4.1")
-    implementation("androidx.camera:camera-lifecycle:1.4.1")
-    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.activity:activity-ktx:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    implementation("androidx.camera:camera-core:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 }
