@@ -4,6 +4,7 @@
 //! 相机帧搬进全局信号，再据此重绘。
 
 use crate::camera;
+use crate::jni_bridge;
 use crate::provision::{parse_codes, Status, Task};
 use crate::provision_runtime::{self as rt, Runtime};
 use crate::provision_store::Settings;
@@ -123,6 +124,7 @@ fn wifi_card(
     retry_once: Signal<bool>,
     save: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let wifi_notice = signal(String::new());
     card(view()
         .gap_2()
         .child(card_title("WiFi 设置"))
@@ -133,6 +135,24 @@ fn wifi_card(
                 .auto_correct(false)
                 .on_change(move |typed: &str| ssid.set(typed.to_owned())),
         )
+        .child(quiet_button("使用当前 Wi-Fi", move || {
+            const FINE: &str = "android.permission.ACCESS_FINE_LOCATION";
+            const COARSE: &str = "android.permission.ACCESS_COARSE_LOCATION";
+            wifi_notice.set(match jni_bridge::permission_granted(FINE) {
+                Some(true) => match jni_bridge::current_wifi_ssid() {
+                    Some(name) => {
+                        ssid.set(name);
+                        String::new()
+                    }
+                    None => "读取不到当前 Wi-Fi。请确认手机已连接 Wi-Fi 并打开系统定位，或手动输入名称。".to_owned(),
+                },
+                Some(false) if jni_bridge::request_permissions(&[FINE, COARSE]) => {
+                    "请允许精确定位后再点一次「使用当前 Wi-Fi」。若未弹窗，请在系统设置中授权，或手动输入名称。".to_owned()
+                }
+                _ => "无法读取当前 Wi-Fi，请在系统设置中允许精确定位，或手动输入名称。".to_owned(),
+            });
+        }))
+        .child(when(move || !wifi_notice.get().is_empty(), move || note(wifi_notice.get())))
         .child(
             nsh_core::element::input()
                 .value(move || password.get())

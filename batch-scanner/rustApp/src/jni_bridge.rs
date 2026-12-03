@@ -348,10 +348,15 @@ pub async fn save_xlsx(_path: std::path::PathBuf) -> Result<bool, String> {
 
 #[cfg(target_os = "android")]
 pub fn camera_permission_granted() -> Option<bool> {
+    permission_granted("android.permission.CAMERA")
+}
+
+#[cfg(target_os = "android")]
+pub fn permission_granted(permission: &str) -> Option<bool> {
     let vm = created_vms()?;
     let mut env = vm.attach_current_thread().ok()?;
     let application = current_application(&mut env)?;
-    let permission = env.new_string("android.permission.CAMERA").ok()?;
+    let permission = env.new_string(permission).ok()?;
     let result = env
         .call_method(
             application,
@@ -367,6 +372,57 @@ pub fn camera_permission_granted() -> Option<bool> {
 
 #[cfg(not(target_os = "android"))]
 pub fn camera_permission_granted() -> Option<bool> {
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn permission_granted(_permission: &str) -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "android")]
+pub fn current_wifi_ssid() -> Option<String> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env.with_local_frame(16, |env| {
+        let Some(application) = current_application(env) else {
+            return Ok(None);
+        };
+        let service = env.new_string("wifi")?;
+        let manager = env
+            .call_method(
+                application,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[(&service).into()],
+            )?
+            .l()?;
+        let info = env
+            .call_method(manager, "getConnectionInfo", "()Landroid/net/wifi/WifiInfo;", &[])?
+            .l()?;
+        call_string(env, &info, "getSSID").map(Some)
+    });
+    let raw = match result {
+        Ok(ssid) => ssid?,
+        Err(error) => {
+            if matches!(error, jni::errors::Error::JavaException) {
+                let _ = env.exception_clear();
+            }
+            return None;
+        }
+    };
+    if raw == "<unknown ssid>" {
+        return None;
+    }
+    let ssid = raw
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(&raw);
+    (!ssid.is_empty()).then(|| ssid.to_owned())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn current_wifi_ssid() -> Option<String> {
     None
 }
 
