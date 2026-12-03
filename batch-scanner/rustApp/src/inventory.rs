@@ -3,7 +3,7 @@
 use crate::numbering::TableDraft;
 use crate::store::Store;
 use crate::table::Table;
-use crate::ui::{card, card_title, hint, page as ui_page, primary_button};
+use crate::ui::{card, card_title, hint, input_surface, page as ui_page, primary_button, secondary_button};
 use crate::{camera, jni_bridge};
 use nsh_base::theme;
 use nsh_core::element::{ImageSrc, image, input};
@@ -223,7 +223,8 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
     let body = move || {
         view()
             .flex_col()
-            .gap_3()
+            .gap_4()
+            .pb_4()
             .child(card(
                 view()
                     .gap_2()
@@ -261,7 +262,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                         move || {
                             view()
                                 .gap_2()
-                                .child(primary_button("选择表格", move || {
+                                .child(secondary_button("选择表格", move || {
                                     choosing_table.set(!choosing_table.get());
                                 }))
                                 .child(when(
@@ -272,8 +273,8 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                                                 "{} · {}/{}", table.name, table.filled(), table.slots.len()
                                             );
                                             view()
-                                                .p_2()
-                                                .rounded(px(8.0))
+                                                .p_3()
+                                                .rounded(px(14.0))
                                                 .bg(move || theme().muted)
                                                 .on_press(move || {
                                                     if current_id.get() != table.id {
@@ -300,7 +301,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                     ),
             ))
-            .child(primary_button("创建表格", move || {
+            .child(secondary_button("创建表格", move || {
                 status.set(String::new());
                 creating.set(true);
             }))
@@ -341,7 +342,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                             .child(draft_field(draft, "表名", |d| &mut d.name))
                             .child(draft_field(draft, "房间数", |d| &mut d.room_count))
                             .child(numbering_fields(draft, false))
-                            .child(primary_button("切换房间／床位登记", move || {
+                            .child(secondary_button("切换房间／床位登记", move || {
                                 draft.update(|d| d.has_beds = !d.has_beds);
                             }))
                             .child(
@@ -360,7 +361,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                             )
                             .child(primary_button("保存表格", create))
                             .child(text(move || status.get()).text_size(px(12.0)))
-                            .child(primary_button("取消建表", move || {
+                            .child(secondary_button("取消建表", move || {
                                 status.set(String::new());
                                 creating.set(false);
                             })),
@@ -368,16 +369,16 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                 },
             ))
             .child(primary_button("导入 Excel", do_import))
-            .child(primary_button("导入内置示例（调试）", import_bundled))
+            .child(secondary_button("导入内置示例（调试）", import_bundled))
             .child(when(
                 move || current_table().is_some(),
                 move || {
                     view()
                         .gap_2()
-                        .child(primary_button("分享 Excel", move || export(false)))
-                        .child(primary_button("导出到文件", move || export(true)))
+                        .child(secondary_button("分享 Excel", move || export(false)))
+                        .child(secondary_button("导出到文件", move || export(true)))
                         .child(primary_button("扫码", open_scan))
-                        .child(primary_button("从图片识别二维码", move || {
+                        .child(secondary_button("从图片识别二维码", move || {
                             spawn(async move {
                                 let request = nsh_core::picker::FilePickRequest::new(false, 1)
                                     .filter(nsh_core::file_dialog::FileFilter::new(
@@ -396,7 +397,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                                 }
                             });
                         }))
-                        .child(primary_button("从手机删除表格", move || {
+                        .child(secondary_button("从手机删除表格", move || {
                             pending_delete.set(current_table().map(|table| (table.id, table.name)));
                         }))
                 },
@@ -413,7 +414,7 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                                     format!("将删除手机内的 {name} 及登记进度。")
                                 })
                             }))
-                            .child(primary_button("取消", move || pending_delete.set(None)))
+                            .child(secondary_button("取消", move || pending_delete.set(None)))
                             .child(primary_button("确认删除", move || {
                                 let Some((id, name)) = pending_delete.get() else {
                                     return;
@@ -445,19 +446,19 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                     )
                 },
             ))
-            .child(
+            .child(card(
                 view()
                     .w_full()
                     .gap_2()
-                    .child(
+                    .child(input_surface(
                         nsh_core::element::input()
                             .value(move || manual.get())
                             .placeholder("扫码后自动填入，也可手输设备编码")
                             .on_change(move |text: &str| manual.set(text.to_owned())),
-                    )
+                    ))
                     .child(primary_button("确认填入", confirm))
-                    .child(primary_button("撤销上一条", undo)),
-            )
+                    .child(secondary_button("撤销上一条", undo)),
+            ))
             .child(when(
                 move || !creating.get(),
                 move || {
@@ -502,11 +503,11 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                         }
                     }
                 });
-                view()
+                card(view()
                     .gap_2()
                     .child(hint("将二维码对准相机"))
                     .child(image(move || preview.get()).w_full().h(px(200.0)))
-                    .child(primary_button("关闭扫码", move || scanning.set(false)))
+                    .child(secondary_button("关闭扫码", move || scanning.set(false))))
             },
         )
         .otherwise(move || scroll().flex_1().child(body())),
@@ -518,11 +519,11 @@ fn draft_field(
     label: &'static str,
     field: impl Fn(&mut TableDraft) -> &mut String + Copy + 'static,
 ) -> impl IntoElement {
-    view().gap_1().child(hint(label)).child(
+    view().gap_1().child(hint(label)).child(input_surface(
         input()
             .value(move || field(&mut draft.get()).clone())
             .on_change(move |text: &str| draft.update(|d| *field(d) = text.to_owned())),
-    )
+    ))
 }
 
 fn numbering_fields(draft: Signal<TableDraft>, beds: bool) -> impl IntoElement {

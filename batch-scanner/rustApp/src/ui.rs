@@ -10,22 +10,20 @@ pub fn page(title: &'static str, subtitle: &'static str, body: impl IntoElement)
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(header(title, subtitle))
-        .child(view().flex_1().p_4().child(body))
+        .child(view().flex_1().px_4().child(body))
 }
 
 fn header(title: &'static str, subtitle: &'static str) -> impl IntoElement {
     view()
         .w_full()
         .px_4()
-        .pt_3()
-        .pb_3()
+        .pt_4()
+        .pb_4()
         .gap_1()
-        .border_b_1()
-        .border_color(move || theme().border)
-        .child(text(title).text_size(px(20.0)).font_weight(FontWeight::BOLD))
+        .child(text(title).text_size(px(26.0)).font_weight(FontWeight::BOLD))
         .child(
             text(subtitle)
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(move || theme().muted_foreground),
         )
 }
@@ -35,7 +33,7 @@ pub fn card(body: impl IntoElement) -> impl IntoElement {
         .w_full()
         .p_4()
         .gap_2()
-        .rounded(px(14.0))
+        .rounded(px(22.0))
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
@@ -43,22 +41,31 @@ pub fn card(body: impl IntoElement) -> impl IntoElement {
 }
 
 pub fn card_title(title: &'static str) -> impl IntoElement {
-    text(title).text_size(px(15.0)).font_weight(FontWeight::BOLD)
+    text(title).text_size(px(17.0)).font_weight(FontWeight::BOLD)
 }
 
 pub fn hint(body: &'static str) -> impl IntoElement {
     text(body)
-        .text_size(px(12.0))
+        .text_size(px(13.0))
         .text_color(move || theme().muted_foreground)
+}
+
+pub fn input_surface(field: impl IntoElement) -> impl IntoElement {
+    view()
+        .w_full()
+        .p_2()
+        .rounded(px(14.0))
+        .bg(move || theme().muted)
+        .child(field)
 }
 
 pub fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
     view()
-        .h(px(46.0))
+        .h(px(48.0))
         .w_full()
         .items_center()
         .justify_center()
-        .rounded(px(10.0))
+        .rounded(px(16.0))
         .bg(move || theme().primary)
         .active(|style| style.opacity(0.75))
         .on_press(on_press)
@@ -70,33 +77,50 @@ pub fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> imp
         )
 }
 
-pub fn tab_button(
-    label: &'static str,
-    tab: Signal<u32>,
-    index: u32,
-) -> impl IntoElement {
+pub fn secondary_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
     view()
-        .flex_1()
-        .h(px(52.0))
+        .w_full()
+        .h(px(44.0))
         .items_center()
         .justify_center()
-        .rounded(px(10.0))
+        .rounded(px(16.0))
+        .bg(move || theme().muted)
+        .active(|style| style.opacity(0.75))
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || theme().foreground),
+        )
+}
+
+pub fn tab_button(label: &'static str, tab: Signal<u32>, index: u32) -> impl IntoElement {
+    view()
+        .flex_1()
+        .h(px(48.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(24.0))
         .bg(move || {
             if tab.get() == index {
-                theme().primary
-            } else {
                 theme().muted
+            } else {
+                theme().card
             }
         })
         .active(|style| style.opacity(0.75))
         .on_press(move || tab.set(index))
         .child(
-            text(label).text_size(px(15.0)).font_weight(FontWeight::BOLD).text_color(move || {
-                if tab.get() == index {
-                    theme().primary_foreground
-                } else {
-                    theme().foreground
-                }
-            }),
+            text(label)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || {
+                    if tab.get() == index {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         )
 }

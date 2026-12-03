@@ -50,15 +50,20 @@ pub fn App() -> impl IntoElement {
         )
         .child(update_bar())
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .gap_3()
-                .px_4()
-                .pt_2()
-                .pb_2()
-                .child(tab_button("批量入库", tab, 0))
-                .child(tab_button("批量配网", tab, 1)),
+            view().w_full().px_4().pt_2().pb_2()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .gap_1()
+                        .p_1()
+                        .rounded(px(28.0))
+                        .border_1()
+                        .border_color(move || nsh_base::theme().border)
+                        .bg(move || nsh_base::theme().card)
+                        .child(tab_button("批量入库", tab, 0))
+                        .child(tab_button("批量配网", tab, 1)),
+                ),
         )
 }
 
@@ -113,19 +118,24 @@ fn update_bar() -> impl IntoElement {
 
     view()
         .px_4()
-        .gap_1()
+        .pt_2()
+        .gap_2()
         .child(when(
             move || !notice.get().is_empty(),
-            move || text(move || notice.get()).text_size(px(12.0)),
+            move || {
+                text(move || notice.get())
+                    .text_size(px(13.0))
+                    .text_color(move || nsh_base::theme().muted_foreground)
+            },
         ))
         .child(
             view()
                 .flex_row()
-                .gap_3()
+                .gap_2()
                 .child(
                     view()
                         .flex_1()
-                        .child(ui::primary_button("检查更新", move || run(false, true))),
+                        .child(ui::secondary_button("检查更新", move || run(false, true))),
                 )
                 .child(when(
                     move || !version.get().is_empty(),

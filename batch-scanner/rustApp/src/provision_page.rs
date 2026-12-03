@@ -8,7 +8,7 @@ use crate::jni_bridge;
 use crate::provision::{parse_codes, Status, Task};
 use crate::provision_runtime::{self as rt, Runtime};
 use crate::provision_store::Settings;
-use crate::ui::{card, card_title, hint, page, primary_button};
+use crate::ui::{card, card_title, hint, input_surface, page, primary_button, secondary_button};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::sync::{Arc, Once};
@@ -75,11 +75,11 @@ fn view_of() -> Runtime {
 
 fn pill(label: &'static str, on: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
     view()
-        .h(px(34.0))
+        .h(px(36.0))
         .px_3()
         .items_center()
         .justify_center()
-        .rounded(px(9.0))
+        .rounded(px(18.0))
         .bg(move || if on { theme().primary } else { theme().muted })
         .active(|style| style.opacity(0.75))
         .on_press(on_press)
@@ -97,23 +97,9 @@ fn pill(label: &'static str, on: bool, on_press: impl Fn() + 'static) -> impl In
         )
 }
 
-fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    view()
-        .h(px(38.0))
-        .w_full()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .border_1()
-        .border_color(move || theme().border)
-        .active(|style| style.opacity(0.7))
-        .on_press(on_press)
-        .child(text(label).text_size(px(14.0)))
-}
-
 fn note(text_value: String) -> impl IntoElement {
     text(text_value)
-        .text_size(px(12.0))
+        .text_size(px(13.0))
         .text_color(move || theme().muted_foreground)
 }
 
@@ -128,14 +114,14 @@ fn wifi_card(
     card(view()
         .gap_2()
         .child(card_title("WiFi 设置"))
-        .child(
+        .child(input_surface(
             nsh_core::element::input()
                 .value(move || ssid.get())
                 .placeholder("WiFi 名称（必须是 2.4G）")
                 .auto_correct(false)
                 .on_change(move |typed: &str| ssid.set(typed.to_owned())),
-        )
-        .child(quiet_button("使用当前 Wi-Fi", move || {
+        ))
+        .child(secondary_button("使用当前 Wi-Fi", move || {
             const FINE: &str = "android.permission.ACCESS_FINE_LOCATION";
             const COARSE: &str = "android.permission.ACCESS_COARSE_LOCATION";
             wifi_notice.set(match jni_bridge::permission_granted(FINE) {
@@ -153,14 +139,14 @@ fn wifi_card(
             });
         }))
         .child(when(move || !wifi_notice.get().is_empty(), move || note(wifi_notice.get())))
-        .child(
+        .child(input_surface(
             nsh_core::element::input()
                 .value(move || password.get())
                 .placeholder("WiFi 密码")
                 .masked(true)
                 .auto_correct(false)
                 .on_change(move |typed: &str| password.set(typed.to_owned())),
-        )
+        ))
         .child(
             view()
                 .flex_row()
@@ -191,20 +177,20 @@ fn list_card(codes_text: Signal<String>, load_catalog: impl Fn() + Copy + 'stati
         .gap_2()
         .child(card_title("配网清单"))
         .child(hint("一行一台；「房间号 + 编码」两列也行。只有扫描到的设备会被配网。"))
-        .child(
+        .child(input_surface(
             nsh_core::element::input()
                 .value(move || codes_text.get())
                 .placeholder("X1_S01B06N772")
                 .multiline(true)
                 .auto_correct(false)
                 .on_change(move |typed: &str| codes_text.set(typed.to_owned())),
-        )
+        ))
         .child(
             text(move || format!("清单 {} 台", parse_codes(&codes_text.get()).len()))
                 .text_size(px(13.0)),
         )
-        .child(quiet_button("载入内置清单（266 台）", load_catalog))
-        .child(quiet_button("清空清单", move || codes_text.set(String::new()))))
+        .child(secondary_button("载入内置清单（266 台）", load_catalog))
+        .child(secondary_button("清空清单", move || codes_text.set(String::new()))))
 }
 
 /// 扫描到的设备：点一台就单独配它。
@@ -319,7 +305,7 @@ fn history_card(notice: Signal<String>) -> impl IntoElement {
             .text_size(px(12.0))
             .text_color(move || theme().muted_foreground),
         )
-        .child(quiet_button("清空记录", move || {
+        .child(secondary_button("清空记录", move || {
             match rt::clear_history() {
                 Ok(()) => notice.set("记录已清空".to_owned()),
                 Err(error) => notice.set(error),
@@ -378,11 +364,11 @@ pub fn render(tab: Signal<u32>) -> impl IntoElement {
 
     let body = view()
         .flex_col()
-        .gap_3()
-        .pb_6()
+        .gap_4()
+        .pb_4()
         .child(wifi_card(ssid, password, concurrency, retry_once, save))
         .child(list_card(codes_text, load_catalog))
-        .child(primary_button("扫描设备（10 秒）", start_scan))
+        .child(secondary_button("扫描设备（10 秒）", start_scan))
         .child(
             card(view()
                 .gap_2()
@@ -428,13 +414,13 @@ fn self_check(tab: Signal<u32>) -> impl IntoElement {
         .child(card_title("平台自检"))
         .child(hint("真机联调用：JNI 通道、BLE 后端、相机扫码、实时取景。"))
         .child(note(jni_result.get()))
-        .child(quiet_button("测试 JNI 通道", move || {
+        .child(secondary_button("测试 JNI 通道", move || {
             jni_result.set(crate::jni_bridge::probe().message);
         }))
-        .child(quiet_button("BLE 自检（扫描 3 秒）", move || {
+        .child(secondary_button("BLE 自检（扫描 3 秒）", move || {
             jni_result.set(crate::ble_selftest::run());
         }))
-        .child(quiet_button("相机取帧 + 扫码", move || {
+        .child(secondary_button("相机取帧 + 扫码", move || {
             // NSH 信号只能主线程写：这里同步取一帧（实测 <1s）。
             match camera::grab() {
                 Ok(result) => {
@@ -454,7 +440,7 @@ fn self_check(tab: Signal<u32>) -> impl IntoElement {
                 Some((width, height, pixels)) => view()
                     .w_full()
                     .h(px(260.0))
-                    .rounded(px(14.0))
+                    .rounded(px(16.0))
                     .overflow_hidden()
                     .bg(move || theme().muted)
                     .child(
@@ -472,17 +458,17 @@ fn self_check(tab: Signal<u32>) -> impl IntoElement {
             view()
                 .flex_row()
                 .gap_2()
-                .child(view().flex_1().child(quiet_button("开始取景", move || {
+                .child(view().flex_1().child(secondary_button("开始取景", move || {
                     match camera::start_preview() {
                         Ok(()) => camera_info().set("预览启动中…".to_owned()),
                         Err(error) => camera_info().set(format!("预览失败：{error}")),
                     }
                 })))
-                .child(view().flex_1().child(quiet_button("停止取景", move || {
+                .child(view().flex_1().child(secondary_button("停止取景", move || {
                     camera::stop_preview();
                     camera_info().set("已停止预览".to_owned());
                 }))),
         )
         .child(note(camera_info().get()))
-        .child(quiet_button("返回批量入库", move || tab.set(0))))
+        .child(secondary_button("返回批量入库", move || tab.set(0))))
 }
