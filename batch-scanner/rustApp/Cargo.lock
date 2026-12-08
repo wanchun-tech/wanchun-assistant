@@ -2883,6 +2883,7 @@ dependencies = [
  "num-traits",
  "qrcode",
  "rand 0.8.8",
+ "roxmltree 0.21.2",
  "rqrr",
  "serde",
  "serde_json",
