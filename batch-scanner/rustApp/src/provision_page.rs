@@ -448,7 +448,10 @@ fn self_check(tab: Signal<u32>) -> impl IntoElement {
                             width, height, pixels,
                         ))
                         .w_full()
-                        .h_full(),
+                        .h_full()
+                        // 帧已经按屏幕方向摆正（竖屏 480×640），按比例完整显示，不拉扯也不裁掉边缘。
+                        .object_fit(ResizeMode::Contain)
+                        .fade_duration(0.0),
                     )
                     .into_element(),
                 None => view().into_element(),
