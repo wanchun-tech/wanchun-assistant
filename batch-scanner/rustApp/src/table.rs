@@ -5,14 +5,20 @@
 //! - 写：只改本次登记的单元格（inlineStr，保留前导零），其余 zip 条目原样复制。
 //! - 建表：生成两列/三列的最小 xlsx。
 
+use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
-use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+use std::ops::Bound::{Excluded, Unbounded};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::numbering::TableLayout;
 
 pub const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const STRICT_MAIN_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const PACKAGE_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -150,79 +156,39 @@ fn read_zip_entry(archive: &mut ZipArchive<Cursor<Vec<u8>>>, path: &str) -> Resu
     Ok(text)
 }
 
-/// 取 XML 标签上的属性值：`name="value"`（够用即可，不引入完整解析器）。
-fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("{name}=\"");
-    let mut from = 0;
-    while let Some(found) = tag[from..].find(&needle) {
-        let at = from + found;
-        // 必须落在标签属性位置（前面是空白），避免 `r:id` 命中 `id`
-        let prev = tag[..at].chars().next_back();
-        if prev == Some(' ') || prev == Some('\t') || prev == Some('\n') {
-            let value_start = at + needle.len();
-            let end = tag[value_start..].find('"')?;
-            return Some(&tag[value_start..value_start + end]);
-        }
-        from = at + needle.len();
-    }
-    None
+type Rows = BTreeMap<u32, BTreeMap<u32, String>>;
+
+fn spreadsheet_element(node: Node<'_, '_>, name: &str) -> bool {
+    node.has_tag_name((MAIN_NS, name)) || node.has_tag_name((STRICT_MAIN_NS, name))
 }
 
-fn text_between(block: &str, tag: &str) -> Vec<String> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(found) = block[from..].find(&open) {
-        let at = from + found;
-        let Some(content_start) = block[at..].find('>') else { break };
-        let content_start = at + content_start + 1;
-        let Some(content_end) = block[content_start..].find(&close) else { break };
-        out.push(unescape_xml(&block[content_start..content_start + content_end]));
-        from = content_start + content_end + close.len();
-    }
-    out
-}
-
-fn unescape_xml(value: &str) -> String {
-    value
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
-
-fn blocks<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
-    let open = format!("<{name}");
-    let close = format!("</{name}>");
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(found) = xml[from..].find(&open) {
-        let at = from + found;
-        let end = match xml[at..].find(&close) {
-            Some(offset) => at + offset + close.len(),
-            None => xml.len(),
-        };
-        out.push(&xml[at..end]);
-        from = end;
-    }
-    out
+fn unqualified_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    // roxmltree's string lookup matches local names in every namespace.
+    node.attributes()
+        .find(|attr| attr.namespace().is_none() && attr.name() == name)
+        .map(|attr| attr.value())
 }
 
 /// workbook.xml.rels 里 worksheet 的 Id → 实际路径。
-fn sheet_paths(rels_xml: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for tag in blocks(rels_xml, "Relationship") {
-        let relation_type = attr(tag, "Type").unwrap_or_default();
-        if !relation_type.ends_with("/worksheet") {
-            continue;
-        }
-        if let (Some(id), Some(target)) = (attr(tag, "Id"), attr(tag, "Target")) {
-            out.push((id.to_owned(), normalize_zip_path(target)));
-        }
-    }
-    out
+fn sheet_paths<'a>(doc: &'a Document<'_>) -> Vec<(&'a str, String)> {
+    doc.root_element()
+        .children()
+        .filter(|node| node.has_tag_name((PACKAGE_REL_NS, "Relationship")))
+        .filter_map(|node| {
+            let relation_type = unqualified_attr(node, "Type")?;
+            let (namespace, kind) = relation_type.rsplit_once('/')?;
+            if !matches!(namespace, REL_NS | STRICT_REL_NS)
+                || kind != "worksheet"
+                || unqualified_attr(node, "TargetMode") == Some("External")
+            {
+                return None;
+            }
+            Some((
+                unqualified_attr(node, "Id")?,
+                normalize_zip_path(unqualified_attr(node, "Target")?),
+            ))
+        })
+        .collect()
 }
 
 fn normalize_zip_path(target: &str) -> String {
@@ -245,63 +211,93 @@ fn normalize_zip_path(target: &str) -> String {
     parts.join("/")
 }
 
-fn sheet_entries(workbook_xml: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for tag in blocks(workbook_xml, "sheet") {
-        let name = attr(tag, "name").unwrap_or_default().to_owned();
-        let rel_id = attr(tag, "r:id")
-            .or_else(|| attr(tag, "id"))
-            .unwrap_or_default()
-            .to_owned();
-        out.push((name, rel_id));
-    }
-    out
+fn sheet_entries<'a>(doc: &'a Document<'_>) -> impl Iterator<Item = (&'a str, &'a str)> {
+    doc.root_element()
+        .children()
+        .filter(|node| spreadsheet_element(*node, "sheets"))
+        .flat_map(|node| node.children())
+        .filter(|node| spreadsheet_element(*node, "sheet"))
+        .filter_map(|node| {
+            let rel_id = node
+                .attribute((REL_NS, "id"))
+                .or_else(|| node.attribute((STRICT_REL_NS, "id")))
+                .or_else(|| unqualified_attr(node, "id"))?; // 兼容旧模板中的无命名空间属性。
+            Some((unqualified_attr(node, "name").unwrap_or_default(), rel_id))
+        })
 }
 
-fn shared_strings(xml: &str) -> Vec<String> {
-    blocks(xml, "si")
-        .into_iter()
-        .map(|item| text_between(item, "t").join(""))
+fn concatenate_text(node: Node<'_, '_>, element: &str) -> String {
+    node.descendants()
+        .filter(|child| spreadsheet_element(*child, element))
+        .flat_map(|child| child.children().filter(|text| text.is_text()))
+        .filter_map(|text| text.text())
         .collect()
 }
 
-type Rows = std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, String>>;
+fn shared_strings(doc: &Document<'_>) -> Vec<String> {
+    doc.root_element()
+        .children()
+        .filter(|node| spreadsheet_element(*node, "si"))
+        .map(|node| concatenate_text(node, "t"))
+        .collect()
+}
 
-fn cell_value(cell: &str, strings: &[String]) -> String {
-    let cell_type = attr(cell, "t").unwrap_or_default();
-    match cell_type {
-        "inlineStr" => text_between(cell, "t").join(""),
-        "s" => {
-            let index: usize = text_between(cell, "v")
-                .first()
-                .and_then(|value| value.trim().parse().ok())
-                .unwrap_or(usize::MAX);
-            strings.get(index).cloned().unwrap_or_default()
-        }
-        _ => normalize_number(&text_between(cell, "v").join("")),
+fn cell_value(cell: Node<'_, '_>, strings: &[String]) -> String {
+    match unqualified_attr(cell, "t").unwrap_or_default() {
+        "inlineStr" => concatenate_text(cell, "t"),
+        "s" => cell
+            .children()
+            .find(|node| spreadsheet_element(*node, "v"))
+            .and_then(|node| node.text()?.trim().parse::<usize>().ok())
+            .and_then(|index| strings.get(index))
+            .cloned()
+            .unwrap_or_default(),
+        _ => normalize_number(&concatenate_text(cell, "v")),
     }
 }
 
-fn parse_rows(xml: &str, strings: &[String]) -> Rows {
-    let mut rows: Rows = Rows::new();
-    let mut row_fallback = 0u32;
-    for row_tag in blocks(xml, "row") {
-        row_fallback += 1;
-        let row_number = attr(row_tag, "r")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(row_fallback);
-        let mut column_fallback = 0u32;
-        for cell in blocks(row_tag, "c") {
-            column_fallback += 1;
-            let column = attr(cell, "r")
+fn worksheet_data<'a, 'input>(doc: &'a Document<'input>) -> Option<Node<'a, 'input>> {
+    doc.root_element()
+        .children()
+        .find(|node| spreadsheet_element(*node, "sheetData"))
+}
+
+fn rows_in<'a, 'input>(data: Node<'a, 'input>) -> impl Iterator<Item = (u32, Node<'a, 'input>)> {
+    data.children()
+        .filter(|node| spreadsheet_element(*node, "row"))
+        .enumerate()
+        .map(|(index, node)| {
+            let row = unqualified_attr(node, "r").and_then(|value| value.parse().ok());
+            (row.unwrap_or(index as u32 + 1), node)
+        })
+}
+
+fn cells_in<'a, 'input>(row: Node<'a, 'input>) -> impl Iterator<Item = (u32, Node<'a, 'input>)> {
+    row.children()
+        .filter(|node| spreadsheet_element(*node, "c"))
+        .enumerate()
+        .map(|(index, node)| {
+            let column = unqualified_attr(node, "r")
                 .map(column_from_ref)
-                .filter(|value| *value > 0)
-                .unwrap_or(column_fallback);
-            let value = cell_value(cell, strings);
-            rows.entry(row_number).or_default().insert(column, value);
+                .filter(|value| *value > 0);
+            (column.unwrap_or(index as u32 + 1), node)
+        })
+}
+
+fn parse_rows(doc: &Document<'_>, strings: &[String]) -> Rows {
+    let mut rows = Rows::new();
+    for (number, row) in worksheet_data(doc).into_iter().flat_map(rows_in) {
+        for (column, cell) in cells_in(row) {
+            rows.entry(number)
+                .or_default()
+                .insert(column, cell_value(cell, strings));
         }
     }
     rows
+}
+
+fn parse_xml(xml: &str) -> Result<Document<'_>, String> {
+    Document::parse(xml).map_err(|error| format!("XLSX XML 格式错误：{error}"))
 }
 
 /// 解析表格：第一张能找到表头且有登记位的工作表。
@@ -311,15 +307,20 @@ pub fn parse_workbook(
     display_name: &str,
     imported_at: i64,
 ) -> Result<Table, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).map_err(|error| error.to_string())?;
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes.to_vec())).map_err(|error| error.to_string())?;
     let workbook = read_zip_entry(&mut archive, "xl/workbook.xml")?;
     let rels = read_zip_entry(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let workbook = parse_xml(&workbook)?;
+    let rels = parse_xml(&rels)?;
     let paths = sheet_paths(&rels);
     let strings = match archive.by_name("xl/sharedStrings.xml") {
         Ok(mut entry) => {
             let mut xml = String::new();
-            entry.read_to_string(&mut xml).map_err(|error| error.to_string())?;
-            shared_strings(&xml)
+            entry
+                .read_to_string(&mut xml)
+                .map_err(|error| error.to_string())?;
+            shared_strings(&parse_xml(&xml)?)
         }
         Err(_) => Vec::new(),
     };
@@ -331,13 +332,15 @@ pub fn parse_workbook(
         let sheet_xml = match archive.by_name(path) {
             Ok(mut entry) => {
                 let mut xml = String::new();
-                entry.read_to_string(&mut xml).map_err(|error| error.to_string())?;
+                entry
+                    .read_to_string(&mut xml)
+                    .map_err(|error| error.to_string())?;
                 xml
             }
             Err(_) => continue,
         };
-        let rows = parse_rows(&sheet_xml, &strings);
-        if let Some(table) = build_table(&rows, id, display_name, imported_at, &name, path) {
+        let rows = parse_rows(&parse_xml(&sheet_xml)?, &strings);
+        if let Some(table) = build_table(&rows, id, display_name, imported_at, name, path) {
             return Ok(table);
         }
     }
@@ -396,7 +399,10 @@ fn build_table(
             current_room = room_cell.to_owned();
         }
         let bed = if has_beds {
-            cells.get(&bed_column).map(|v| v.trim().to_owned()).unwrap_or_default()
+            cells
+                .get(&bed_column)
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -540,9 +546,7 @@ pub fn export_workbook(source: &[u8], table: &Table) -> Result<Vec<u8>, String> 
             .read_to_string(&mut sheet_xml)
             .map_err(|error| error.to_string())?;
     }
-    for slot in changes {
-        sheet_xml = write_cell(&sheet_xml, slot.row, slot.column, &slot.device_id);
-    }
+    let sheet_xml = write_cells(&sheet_xml, changes)?;
 
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -552,218 +556,287 @@ pub fn export_workbook(source: &[u8], table: &Table) -> Result<Vec<u8>, String> 
             continue;
         }
         let options = SimpleFileOptions::default().compression_method(entry.compression());
-        output.start_file(name.clone(), options).map_err(|error| error.to_string())?;
+        output
+            .start_file(name.clone(), options)
+            .map_err(|error| error.to_string())?;
         if name == table.sheet_path {
             output
                 .write_all(sheet_xml.as_bytes())
                 .map_err(|error| error.to_string())?;
         } else {
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-            output.write_all(&bytes).map_err(|error| error.to_string())?;
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            output
+                .write_all(&bytes)
+                .map_err(|error| error.to_string())?;
         }
     }
-    Ok(output.finish().map_err(|error| error.to_string())?.into_inner())
+    Ok(output
+        .finish()
+        .map_err(|error| error.to_string())?
+        .into_inner())
 }
 
-/// 把目标单元格写成文本（inlineStr）：保留原有样式等属性、丢掉旧值与类型。
-fn write_cell(sheet_xml: &str, row: u32, column: u32, value: &str) -> String {
-    let reference = format!("{}{}", column_ref(column), row);
-    let inner = format!(
-        "<is><t xml:space=\"preserve\">{}</t></is>",
-        escape_xml(value)
-    );
-    let new_cell = format!("<c r=\"{reference}\" t=\"inlineStr\">{inner}</c>");
-
-    let Some((row_start, row_open_end)) = find_row(sheet_xml, row) else {
-        return insert_row(sheet_xml, row, &new_cell);
-    };
-    let row_open = &sheet_xml[row_start..row_open_end];
-
-    // <row r="5"/> 这种自闭合行：展开成带单元格的行。
-    if row_open.ends_with("/>") {
-        let mut out = String::with_capacity(sheet_xml.len() + new_cell.len() + 8);
-        out.push_str(&sheet_xml[..row_start]);
-        out.push_str(&row_open[..row_open.len() - 2]);
-        out.push('>');
-        out.push_str(&new_cell);
-        out.push_str("</row>");
-        out.push_str(&sheet_xml[row_open_end..]);
-        return out;
+/// Replace only the target XML ranges, preserving the rest of the worksheet byte for byte.
+fn write_cells(sheet_xml: &str, changes: Vec<&Slot>) -> Result<String, String> {
+    let doc = parse_xml(sheet_xml)?;
+    let data = worksheet_data(&doc).ok_or("工作表结构不完整")?;
+    let rows: BTreeMap<_, _> = rows_in(data).collect();
+    let mut pending = BTreeMap::<u32, BTreeMap<u32, &str>>::new();
+    for slot in changes {
+        pending
+            .entry(slot.row)
+            .or_default()
+            .insert(slot.column, &slot.device_id);
     }
 
-    let row_end = match sheet_xml[row_open_end..].find("</row>") {
-        Some(offset) => row_open_end + offset,
-        None => sheet_xml.len(),
-    };
-
-    // 找同一行里已有该列引用（sharedStr / 数字 / 自闭合都能覆盖）。
-    let mut cursor = row_open_end;
-    while let Some(found) = sheet_xml[cursor..row_end].find("<c") {
-        let at = cursor + found;
-        let Some(open_end) = tag_end(sheet_xml, at) else { break };
-        let open = &sheet_xml[at..open_end];
-        let end = cell_block_end(sheet_xml, at, open_end);
-        if attr(open, "r") == Some(reference.as_str()) {
-            let mut out = String::with_capacity(sheet_xml.len() + inner.len() + 32);
-            out.push_str(&sheet_xml[..at]);
-            out.push_str(&cell_open(open, &reference));
-            out.push_str(&inner);
-            out.push_str("</c>");
-            out.push_str(&sheet_xml[end..]);
-            return out;
-        }
-        cursor = end;
-    }
-
-    // 没有该单元格：按列顺序插进这一行。
-    let mut insert_at = row_end;
-    let mut cursor = row_open_end;
-    while let Some(found) = sheet_xml[cursor..row_end].find("<c") {
-        let at = cursor + found;
-        let Some(open_end) = tag_end(sheet_xml, at) else { break };
-        let other = attr(&sheet_xml[at..open_end], "r").map(column_from_ref).unwrap_or(0);
-        if other > column {
-            insert_at = at;
-            break;
-        }
-        cursor = cell_block_end(sheet_xml, at, open_end);
-    }
-
-    let mut out = String::with_capacity(sheet_xml.len() + new_cell.len());
-    out.push_str(&sheet_xml[..insert_at]);
-    out.push_str(&new_cell);
-    out.push_str(&sheet_xml[insert_at..]);
-    out
-}
-
-/// 单元格开标签：保留除 `t` 之外的属性（样式 `s` 等），再补 `t="inlineStr"`。
-fn cell_open(open: &str, reference: &str) -> String {
-    let mut out = String::from("<c");
-    for part in attributes(open) {
-        if part.starts_with("t=") || part.starts_with("r=") {
-            continue;
-        }
-        out.push(' ');
-        out.push_str(part);
-    }
-    out.push_str(&format!(" r=\"{reference}\" t=\"inlineStr\">"));
-    out
-}
-
-/// 标签里的属性（按空白分隔，引号内的空白不切）。
-fn attributes(tag: &str) -> Vec<&str> {
-    let body = tag
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .trim_end_matches('/');
-    let mut parts = Vec::new();
-    let mut start = None;
-    let mut quoted = false;
-    let mut skip_name = true;
-    for (index, ch) in body.char_indices() {
-        match ch {
-            '"' => quoted = !quoted,
-            _ if quoted => {}
-            c if c.is_whitespace() => {
-                if let Some(from) = start.take() {
-                    parts.push(&body[from..index]);
-                }
-                skip_name = false;
-            }
-            _ => {
-                if start.is_none() {
-                    if skip_name && parts.is_empty() {
-                        // 标签名本身（`c` / `row`），跳过
-                        start = None;
-                        skip_name = false;
-                        continue;
+    let mut edits = Vec::new();
+    let mut missing_rows = String::new();
+    for (row, columns) in pending {
+        if let Some(&node) = rows.get(&row) {
+            let prefix = element_prefix(sheet_xml, node);
+            let cells: BTreeMap<_, _> = cells_in(node).collect();
+            let mut appended = String::new();
+            for (column, value) in columns {
+                let reference = format!("{}{}", column_ref(column), row);
+                if let Some(&cell) = cells.get(&column) {
+                    let opening = cell_opening(sheet_xml, cell);
+                    let replacement =
+                        inline_cell(&opening, element_prefix(sheet_xml, cell), &reference, value);
+                    edits.push((cell.range(), replacement));
+                } else {
+                    let cell = inline_cell(&format!("<{prefix}c"), prefix, &reference, value);
+                    if let Some((_, next)) = cells
+                        .range((
+                            Excluded(column),
+                            Unbounded,
+                        ))
+                        .next()
+                    {
+                        let at = next.range().start;
+                        edits.push((at..at, cell));
+                    } else {
+                        appended.push_str(&cell);
                     }
-                    start = Some(index);
                 }
+            }
+            if !appended.is_empty() {
+                edits.push(append_children(sheet_xml, node, appended));
+            }
+        } else {
+            let prefix = element_prefix(sheet_xml, data);
+            let mut new_row = format!("<{prefix}row r=\"{row}\">");
+            for (column, value) in columns {
+                let reference = format!("{}{}", column_ref(column), row);
+                new_row.push_str(&inline_cell(
+                    &format!("<{prefix}c"),
+                    prefix,
+                    &reference,
+                    value,
+                ));
+            }
+            new_row.push_str(&format!("</{prefix}row>"));
+            if let Some((_, next)) = rows
+                .range((Excluded(row), Unbounded))
+                .next()
+            {
+                let at = next.range().start;
+                edits.push((at..at, new_row));
+            } else {
+                missing_rows.push_str(&new_row);
             }
         }
     }
-    if let Some(from) = start {
-        parts.push(&body[from..]);
+    if !missing_rows.is_empty() {
+        edits.push(append_children(sheet_xml, data, missing_rows));
     }
-    parts
+
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut output = String::with_capacity(sheet_xml.len());
+    let mut from = 0;
+    for (range, replacement) in edits {
+        output.push_str(&sheet_xml[from..range.start]);
+        output.push_str(&replacement);
+        from = range.end;
+    }
+    output.push_str(&sheet_xml[from..]);
+    Ok(output)
 }
 
-fn tag_end(xml: &str, start: usize) -> Option<usize> {
-    let mut quoted = false;
-    for (offset, ch) in xml[start..].char_indices() {
-        match ch {
-            '"' => quoted = !quoted,
-            '>' if !quoted => return Some(start + offset + 1),
+fn inline_cell(opening: &str, prefix: &str, reference: &str, value: &str) -> String {
+    format!(
+        "{opening} r=\"{reference}\" t=\"inlineStr\"><{prefix}is><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}is></{prefix}c>",
+        escape_xml(value)
+    )
+}
+
+fn cell_opening(xml: &str, cell: Node<'_, '_>) -> String {
+    let offset = cell.range().start;
+    let mut opening = xml[offset..opening_end(xml, cell) - 1]
+        .trim_end_matches('/')
+        .to_owned();
+    for attr in cell.attributes().rev() {
+        if attr.namespace().is_none() && matches!(attr.name(), "r" | "t") {
+            let start = attr.range().start - offset;
+            let end = attr.range().end - offset;
+            let whitespace = opening[..start].trim_end().len();
+            opening.replace_range(whitespace..end, "");
+        }
+    }
+    opening.truncate(opening.trim_end().len());
+    opening
+}
+
+fn element_qname<'a>(xml: &'a str, node: Node<'_, '_>) -> &'a str {
+    xml[node.range().start + 1..]
+        .split([' ', '\t', '\n', '\r', '/', '>'])
+        .next()
+        .expect("element name")
+}
+
+fn element_prefix<'a>(xml: &'a str, node: Node<'_, '_>) -> &'a str {
+    let qname = element_qname(xml, node);
+    qname.rfind(':').map_or("", |colon| &qname[..=colon])
+}
+
+fn opening_end(xml: &str, node: Node<'_, '_>) -> usize {
+    // Attribute ranges include quoted values, which may themselves contain '>'.
+    let after_attributes = node
+        .attributes()
+        .last()
+        .map_or(node.range().start, |attr| attr.range().end);
+    // Namespace declarations are excluded from attributes, so respect quotes in the remainder.
+    let mut quote = None;
+    for (offset, ch) in xml[after_attributes..].char_indices() {
+        match quote {
+            Some(end) if ch == end => quote = None,
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch == '>' => return after_attributes + offset + 1,
             _ => {}
         }
     }
-    None
+    unreachable!("parsed XML start tag")
 }
 
-/// 找到 `<row r="row"` 的开标签范围；`r` 精确匹配，避免 1 命中 12。
-fn find_row(xml: &str, row: u32) -> Option<(usize, usize)> {
-    let mut cursor = 0;
-    while let Some(found) = xml[cursor..].find("<row") {
-        let at = cursor + found;
-        let end = tag_end(xml, at)?;
-        let number = attr(&xml[at..end], "r").and_then(|value| value.parse::<u32>().ok());
-        if number == Some(row) {
-            return Some((at, end));
+fn append_children(
+    xml: &str,
+    parent: Node<'_, '_>,
+    child: String,
+) -> (std::ops::Range<usize>, String) {
+    let open_end = opening_end(xml, parent);
+    let qname = element_qname(xml, parent);
+    if &xml[open_end - 2..open_end] == "/>" {
+        return (open_end - 2..open_end, format!(">{child}</{qname}>"));
+    }
+    let at = xml[..parent.range().end]
+        .rfind("</")
+        .expect("parsed XML closing tag");
+    (at..at, child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn prefixed_workbook(main_ns: &str, rel_ns: &str) -> Vec<u8> {
+        let parts = [
+            (
+                "xl/workbook.xml",
+                format!(
+                    r#"<book:workbook xmlns:book='{main_ns}' xmlns:rel='{rel_ns}' xmlns:r='urn:extension'>
+                        <book:sheets><book:sheet name='外部同名属性' r:id='real'/><book:sheet name='合成 &amp; 回归' r:id='decoy' rel:id='real'/></book:sheets>
+                    </book:workbook>"#
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                format!(
+                    r#"<pkg:Relationships xmlns:pkg='{PACKAGE_REL_NS}' xmlns:other='urn:extension'>
+                        <other:Relationship Id='real' Type='{rel_ns}/worksheet' Target='wrong.xml'/>
+                        <pkg:Relationship Id='real' Type='{rel_ns}/worksheet' Target='worksheets/prefixed.xml'/>
+                    </pkg:Relationships>"#
+                ),
+            ),
+            (
+                "xl/sharedStrings.xml",
+                format!(
+                    r#"<strings:sst xmlns:strings='{main_ns}' xmlns:e='urn:extension'>
+                        <e:si><e:t>前置干扰项</e:t></e:si>
+                        <strings:si><strings:r><strings:t>房间</strings:t></strings:r><strings:r><strings:t>号</strings:t></strings:r></strings:si>
+                        <strings:si><strings:t>设备编码</strings:t></strings:si>
+                    </strings:sst>"#
+                ),
+            ),
+            (
+                "xl/worksheets/prefixed.xml",
+                format!(
+                    r#"<ws:worksheet xmlns:ws='{main_ns}' xmlns:ext='urn:extension'>
+                        <ws:sheetData xmlns:cell='{main_ns}'>
+                            <ws:row r='1'><cell:c r='A1' t='s'><cell:v>0</cell:v></cell:c><cell:c r='B1' t='s'><cell:v>1</cell:v></cell:c></ws:row>
+                            <ext:row r='2'><cell:c r='A2'><cell:v>999</cell:v></cell:c></ext:row>
+                            <ws:row r='2'>
+                                <cell:c r='A2' t='inlineStr'><cell:is><ext:t>干扰项</ext:t><cell:t>01</cell:t></cell:is></cell:c>
+                                <ext:c r='B2'/>
+                                <target:c xmlns:target='{main_ns}' ext:t='keep > this' r = 'B2' s='3'/>
+                            </ws:row>
+                            <ws:row r='3'><cell:c r='A3'><cell:v>2.0</cell:v></cell:c><cell:c r='C3'/></ws:row>
+                        </ws:sheetData>
+                    </ws:worksheet>"#
+                ),
+            ),
+        ];
+        let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, xml) in parts {
+            output
+                .start_file(path, SimpleFileOptions::default())
+                .unwrap();
+            output.write_all(xml.as_bytes()).unwrap();
         }
-        cursor = end;
+        output.finish().unwrap().into_inner()
     }
-    None
-}
 
-fn cell_block_end(xml: &str, start: usize, open_end: usize) -> usize {
-    if xml[start..open_end].ends_with("/>") {
-        return open_end;
-    }
-    match xml[open_end..].find("</c>") {
-        Some(offset) => open_end + offset + 4,
-        None => open_end,
-    }
-}
+    #[test]
+    fn prefixed_workbook_scan_export_and_reimport() {
+        const CODE: &str = "0007421";
+        let raw = format!(r#"{{"deviceId":"{CODE}"}}"#);
+        let image = qrcode::QrCode::new(raw.as_bytes())
+            .unwrap()
+            .render::<image::Luma<u8>>()
+            .min_dimensions(160, 160)
+            .build();
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let decoded = crate::qr::decode_photo(png.get_ref()).unwrap();
+        let code = crate::qr::extract_device_id(&decoded);
+        assert_eq!(code, CODE);
 
-/// sheetData 里没有这一行：按行号顺序插入一行。
-fn insert_row(sheet_xml: &str, row: u32, cell: &str) -> String {
-    let Some(open_at) = sheet_xml.find("<sheetData") else {
-        return sheet_xml.to_owned();
-    };
-    let Some(open_end) = tag_end(sheet_xml, open_at) else {
-        return sheet_xml.to_owned();
-    };
-    let close = match sheet_xml[open_end..].find("</sheetData>") {
-        Some(offset) => open_end + offset,
-        None => sheet_xml.len(),
-    };
-
-    let mut insert_at = close;
-    let mut cursor = open_end;
-    while let Some(found) = sheet_xml[cursor..close].find("<row") {
-        let at = cursor + found;
-        let Some(end) = tag_end(sheet_xml, at) else { break };
-        let number = attr(&sheet_xml[at..end], "r").and_then(|value| value.parse::<u32>().ok());
-        if number.is_some_and(|value| value > row) {
-            insert_at = at;
-            break;
+        for (main_ns, rel_ns) in [(MAIN_NS, REL_NS), (STRICT_MAIN_NS, STRICT_REL_NS)] {
+            let source = prefixed_workbook(main_ns, rel_ns);
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::new(temp.path());
+            let mut table = store.import("synthetic.xlsx", &source, 1).unwrap();
+            assert_eq!(table.sheet_name, "合成 & 回归");
+            assert_eq!(table.slots.len(), 2);
+            assert_eq!(table.slots[0].room, "01");
+            assert_eq!(table.slots[1].room, "2");
+            assert_eq!(table.next_slot().unwrap().row, 2);
+            table.assign(2, &code, &decoded, 2);
+            table.assign(3, "0007422", "0007422", 3);
+            let output = temp.path().join("exported.xlsx");
+            store.export_to(&table, &output).unwrap();
+            let bytes = std::fs::read(output).unwrap();
+            let mut zip = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+            let xml = read_zip_entry(&mut zip, &table.sheet_path).unwrap();
+            assert!(xml.contains("ext:t='keep > this' s='3'"));
+            assert!(xml.contains("<ext:c r='B2'/>"));
+            assert!(xml.contains("<target:is><target:t"));
+            assert!(xml.find("<ws:c r=\"B3\"").unwrap() < xml.find("<cell:c r='C3'").unwrap());
+            let reopened = store.import("exported.xlsx", &bytes, 4).unwrap();
+            assert_eq!(reopened.slots[0].device_id, CODE);
+            assert_eq!(reopened.slots[1].device_id, "0007422");
         }
-        cursor = if sheet_xml[at..end].ends_with("/>") {
-            end
-        } else {
-            match sheet_xml[end..close].find("</row>") {
-                Some(offset) => end + offset + 6,
-                None => close,
-            }
-        };
     }
-
-    let row_xml = format!("<row r=\"{row}\">{cell}</row>");
-    let mut out = String::with_capacity(sheet_xml.len() + row_xml.len());
-    out.push_str(&sheet_xml[..insert_at]);
-    out.push_str(&row_xml);
-    out.push_str(&sheet_xml[insert_at..]);
-    out
 }
