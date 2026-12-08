@@ -495,10 +495,19 @@ mod android {
 
     /// `ACAMERA_SENSOR_ORIENTATION` = `ACAMERA_SENSOR_START`(`0x000E0000`) + 14 = `0x000E000E`。
     ///
-    /// 不要写成 `0x000F000E`：`0x000F0000` 是 `ACAMERA_SENSOR_INFO_START`，是另一族标签
-    /// （那里的 +14 是 `ACAMERA_SENSOR_INFO_EXPOSURE_TIME_RANGE`，类型为 int64 区间，
-    /// 按 int32 读会得到垃圾值），方向就会跟着错。数值对过 NDK 头文件在
-    /// aarch64 / arm / x86_64 三份绑定里的取值，都是 917518（`0x000E000E`）。
+    /// 不要写成 `0x000F000E`：`0x000F0000` 是 `ACAMERA_SENSOR_INFO_START`，是另一族标签，
+    /// 那里的 +14 是 `ACAMERA_SENSOR_INFO_BINNING_FACTOR`（`int32[2]`，NDK
+    /// `system/media/camera/include/system/camera_metadata_tags.h` 里那一行），
+    /// 不是曝光区间：`ACAMERA_SENSOR_INFO_EXPOSURE_TIME_RANGE` 是这一族的 +3
+    /// （`0x000F0003`，`int64[2]`）。
+    ///
+    /// 写错的后果是确定的：binning factor 也是 `int32`，`type_ == ACAMERA_TYPE_INT32`
+    /// 这道校验拦不住，读到的 1（或 2）会被当成传感器安装角，`upright_rotation`
+    /// 算出 1°（或 2°），`upright_luma` / `source_at` 走 `_` 默认分支、一个像素也不转，
+    /// 画面就一直是歪的（只有取不到标签时才靠 90° 兜底）。
+    /// 换句话说：这个数字错，方向必然错。
+    ///
+    /// 数值对过 NDK 头文件在 aarch64 / arm / x86_64 三份绑定里的取值，都是 917518（`0x000E000E`）。
     const SENSOR_ORIENTATION_TAG: u32 = 0x000E_000E;
 
     /// `ACAMERA_TYPE_INT32`（`camera_metadata_enum_acamera_type`）：方向这个标签的类型。
