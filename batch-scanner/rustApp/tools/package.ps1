@@ -13,31 +13,18 @@ param(
     [string]$OutDir = "",
     # 真机预览包：换个包名就能和已装的正式版共存
     [string]$ApplicationId = "com.piliang.batch.preview",
-    [string]$Name = "",
-    [string]$UpdateManifestUrl = "",
-    [string]$UpdateFeishuHost = ""
+    [string]$Name = ""
 )
 
 $ErrorActionPreference = "Stop"
+$Abi = $Abi.ToLowerInvariant()
 
 $updatePackageIds = @('com.piliang.batch', 'com.piliang.batch.preview')
 if ($ApplicationId -iin $updatePackageIds -and $ApplicationId -cnotin $updatePackageIds) {
     throw '正式版及预览版包名必须使用小写'
 }
 
-if ($UpdateManifestUrl -or $UpdateFeishuHost) {
-    if ($ApplicationId -cne 'com.piliang.batch') { throw '仅正式包可以配置正式更新入口' }
-    if ($UpdateManifestUrl.Length -gt 2048 -or $UpdateManifestUrl -cnotmatch '\Ahttps://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.json\z') {
-        throw '请提供固定 HTTPS JSON 清单地址，路径不含认证参数、查询或片段'
-    }
-    $manifestUri = [Uri]::new($UpdateManifestUrl, [UriKind]::Absolute)
-    if ($manifestUri.HostNameType -ne [UriHostNameType]::Dns -or $manifestUri.Host -cnotmatch '\A[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*\z') {
-        throw '更新清单需要使用已获准的域名'
-    }
-    if ($UpdateFeishuHost -cnotmatch '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.feishu\.cn\z') {
-        throw '请提供已确认的飞书发行页域名，仅填写完整主机名'
-    }
-}
+$stableUpdate = $ApplicationId -ceq 'com.piliang.batch' -and $Abi -ceq 'arm64-v8a'
 
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -130,7 +117,7 @@ $permissions = @(
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>'
 )
-if ($ApplicationId -ceq 'com.piliang.batch.preview') {
+if ($stableUpdate) {
     $permissions += @(
         '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',
         ('<permission android:name="{0}.UPDATE_RESULT" android:protectionLevel="signature"/>' -f $ApplicationId),
@@ -159,18 +146,11 @@ $androidNamespace = "http://schemas.android.com/apk/res/android"
 $application = $manifestXml.SelectSingleNode("/manifest/application")
 $application.SetAttribute("icon", $androidNamespace, "@drawable/wanchun_launcher")
 $application.SetAttribute("roundIcon", $androidNamespace, "@drawable/wanchun_launcher")
-if ($UpdateManifestUrl) {
-    $updateMetadata = @{
-        'com.piliang.batch.update.MANIFEST_URL' = $UpdateManifestUrl
-        'com.piliang.batch.update.FEISHU_HOST' = $UpdateFeishuHost
-        'com.piliang.batch.update.ABI' = $Abi
-    }
-    foreach ($entry in $updateMetadata.GetEnumerator()) {
-        $metadata = $manifestXml.CreateElement('meta-data')
-        $metadata.SetAttribute('name', $androidNamespace, $entry.Key)
-        $metadata.SetAttribute('value', $androidNamespace, $entry.Value)
-        [void]$application.AppendChild($metadata)
-    }
+if ($stableUpdate) {
+    $metadata = $manifestXml.CreateElement('meta-data')
+    $metadata.SetAttribute('name', $androidNamespace, 'com.piliang.batch.update.ABI')
+    $metadata.SetAttribute('value', $androidNamespace, $Abi)
+    [void]$application.AppendChild($metadata)
 }
 $manifestXml.Save($manifestPath)
 
@@ -215,6 +195,7 @@ $sha = (Get-FileHash $final -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$final.json", (@{
     version = $apkVersion
     versionCode = [long]$apkBuild
+    sizeBytes = [long]$size
     sha256 = $sha
 } | ConvertTo-Json))
 Write-Host ""

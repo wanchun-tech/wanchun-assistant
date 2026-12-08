@@ -269,6 +269,27 @@ pub async fn app_update(open: bool) -> Result<String, String> {
 }
 
 #[cfg(target_os = "android")]
+pub fn update_download_progress(cancel: bool) -> Option<i32> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env.with_local_frame(16, |env| {
+        let context = current_application(env).ok_or(jni::errors::Error::NullPtr("Application"))?;
+        let class = host_class(env, &context, "com.piliang.batch.rusthost.AndroidUpdate")?;
+        env.call_static_method(
+            class,
+            "downloadProgress",
+            "(Z)I",
+            &[jni::objects::JValue::Bool(u8::from(cancel))],
+        )?
+        .i()
+    });
+    if matches!(result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.ok()
+}
+
+#[cfg(target_os = "android")]
 static EXPORT_RESULT: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<bool, String>>>> =
     std::sync::Mutex::new(None);
 
