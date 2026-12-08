@@ -380,6 +380,36 @@ pub fn permission_granted(_permission: &str) -> Option<bool> {
     None
 }
 
+/// 屏幕当前的旋转角度（0/90/180/270）：相机预览要按它和传感器方向算正向旋转。
+/// 拿不到（JNI 异常、没有 Activity）时返回 `None`，调用方按 0 处理。
+#[cfg(target_os = "android")]
+pub fn display_rotation_degrees() -> Option<u32> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = current_activity(&mut env)?;
+    // Activity.getDisplay() 在 API 30+ 标成 deprecated，但不用先从 Context 取
+    // DisplayManager，一步就能拿到“这块屏幕”的旋转，够这里用。
+    let display = env
+        .call_method(&activity, "getDisplay", "()Landroid/view/Display;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    if display.is_null() {
+        return None;
+    }
+    let rotation = env
+        .call_method(&display, "getRotation", "()I", &[])
+        .ok()?
+        .i()
+        .ok()?;
+    Some(rotation.rem_euclid(4) as u32 * 90)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn display_rotation_degrees() -> Option<u32> {
+    None
+}
+
 #[cfg(target_os = "android")]
 pub fn current_wifi_ssid() -> Option<String> {
     let vm = created_vms()?;

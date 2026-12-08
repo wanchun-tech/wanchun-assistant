@@ -481,7 +481,13 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                     scanning.set(false);
                     true
                 });
+                // 「正在显示的一帧」和「刚解码完的新一帧」分开存：NSH 换图片源时，
+                // Java 侧会先把 ImageView 清空再异步解码，中间会黑一下（就是频闪）。
+                // 把上一帧当 placeholder（它在缓存里，同步就能画），清空之后立刻又画回来。
                 let preview = signal(ImageSrc::from(""));
+                let shown = signal(ImageSrc::from(""));
+                // 预览框比例跟着正向帧走（竖屏 480×640 → 0.75），框和帧同比例才不会裁切错位。
+                let aspect = signal(0.75_f32);
                 let frame_number = std::cell::Cell::new(0);
                 set_interval(std::time::Duration::from_millis(150), move || {
                     if !camera::is_streaming() {
@@ -499,19 +505,80 @@ pub fn render(_tab: Signal<u32>) -> impl IntoElement {
                             status.set("已识别，请核对编码后确认".to_owned());
                             scanning.set(false);
                         } else if frames != frame_number.replace(frames) {
+                            // 无结果的帧只换图，不清空：没扫到码时框和画面都留在原地。
+                            shown.set(preview.get());
                             preview.set(ImageSrc::rgba(width, height, pixels));
+                            if width > 0 && height > 0 {
+                                aspect.set(width as f32 / height as f32);
+                            }
                         }
                     }
                 });
                 card(view()
                     .gap_2()
-                    .child(hint("将二维码对准相机"))
-                    .child(image(move || preview.get()).w_full().h(px(200.0)))
+                    .child(hint("将二维码放进彩色框内，自动识别"))
+                    .child(
+                        view()
+                            .w_full()
+                            .aspect_ratio(move || aspect.get())
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(18.0))
+                            .overflow_hidden()
+                            .bg(rgba(0x0C12_0FFF))
+                            .child(
+                                image(move || preview.get())
+                                    .absolute()
+                                    .inset_0()
+                                    // 框和帧同比例，Cover 不裁切：框内看到的点就是帧里的点。
+                                    .object_fit(ResizeMode::Cover)
+                                    // 默认的淡入会让每帧都从透明淡上来，取景看着在闪，关掉。
+                                    .fade_duration(0.0)
+                                    .placeholder(move || shown.get()),
+                            )
+                            .child(scan_guide()),
+                    )
                     .child(secondary_button("关闭扫码", move || scanning.set(false))))
             },
         )
         .otherwise(move || scroll().flex_1().child(body())),
     )
+}
+
+/// 取景引导框：亮绿描边 + 四角加粗角标。
+///
+/// 项目原本没有扫码框的配色定义（老 TSX 版是 78% 白描边）。这里选 `#3DDC97`：它是品牌绿家族
+/// 的高亮版（浅色主题 brand `#1F6249`、深色 `#80C9A7`、取景文字 `#A5CBB8`），绿色通道最亮，
+/// 在白墙/灯光这种亮画面和黑底设备这种暗画面上都保持高对比，不会融进灰暗的取景画面。
+fn scan_guide() -> impl IntoElement {
+    let edge = AdaptiveColor::from(rgba(0x3DDC_97FF));
+    view()
+        .aspect_square()
+        // 边长取「预览框高度的 62%」：竖屏（3:4）时约是短边的 83%、占宽 83%，横屏（4:3）时是短边的 62%。
+        // 只绑高度、不写 min() 是为了横竖屏切换时不用换表达式：两个方向下都刚好落在框内。
+        .h(relative(0.62))
+        .rounded(px(18.0))
+        .border(px(3.0))
+        .border_color(edge)
+        .child(guide_corner(edge, true, true))
+        .child(guide_corner(edge, true, false))
+        .child(guide_corner(edge, false, true))
+        .child(guide_corner(edge, false, false))
+}
+
+/// 四个角标：只画相邻两条边，6dp 粗，比描边更醒目。
+fn guide_corner(edge: AdaptiveColor, top: bool, left: bool) -> impl IntoElement {
+    let corner = view().absolute().w(px(30.0)).h(px(30.0)).border_color(edge);
+    let corner = if top {
+        corner.top(px(0.0)).border_t(px(6.0))
+    } else {
+        corner.bottom(px(0.0)).border_b(px(6.0))
+    };
+    if left {
+        corner.left(px(0.0)).border_l(px(6.0))
+    } else {
+        corner.right(px(0.0)).border_r(px(6.0))
+    }
 }
 
 fn draft_field(
