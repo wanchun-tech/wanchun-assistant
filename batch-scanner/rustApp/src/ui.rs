@@ -29,6 +29,18 @@ fn header(title: &'static str, subtitle: &'static str) -> impl IntoElement {
 }
 
 pub fn card(body: impl IntoElement) -> impl IntoElement {
+    card_shell(body)
+}
+
+/// 占满可用高度、外观同 [`card`]：里面放会按可用高度收缩的内容（相机预览）。
+///
+/// 扫码页要保证「关闭」在横屏/小屏上不被顶出屏幕，所以卡片得是 `flex_1`，
+/// 里面的预览才能只拿到「剩余的高度」。
+pub fn card_fill(body: impl IntoElement) -> impl IntoElement {
+    card_shell(body).flex_1()
+}
+
+fn card_shell(body: impl IntoElement) -> View {
     view()
         .w_full()
         .p_4()
