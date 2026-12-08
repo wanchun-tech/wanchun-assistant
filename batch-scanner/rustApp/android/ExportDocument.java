@@ -136,11 +136,10 @@ public final class ExportDocument extends Fragment {
 
     private static Update available;
 
-    public static synchronized String update(Context context, boolean install) throws Exception {
-        PackageManager pm = context.getPackageManager();
+    static synchronized String updatePreview(Context context, boolean install) throws Exception {
         String id = context.getPackageName();
-        boolean preview = id.equals("com.piliang.batch.preview");
-        if (!preview && !id.equals("com.piliang.batch")) throw new IOException("没有对应的更新通道");
+        if (!"com.piliang.batch.preview".equals(id)) throw new IOException("仅预览包可以下载预览更新");
+        PackageManager pm = context.getPackageManager();
         int flags = Build.VERSION.SDK_INT >= 28
                 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         PackageInfo installed = pm.getPackageInfo(id, flags);
@@ -148,11 +147,11 @@ public final class ExportDocument extends Fragment {
             available = null;
             long newestCode = versionCode(installed);
             Update newest = null;
-            String apk = "wanchun-assistant-rust-" + Build.CPU_ABI + (preview ? "-preview" : "") + ".apk";
+            String apk = "wanchun-assistant-rust-" + Build.CPU_ABI + "-preview.apk";
             JSONArray releases = new JSONArray(readText(RELEASES));
             for (int i = 0; i < releases.length(); i++) {
                 JSONObject release = releases.getJSONObject(i);
-                if (release.getBoolean("draft") || release.getBoolean("prerelease") != preview) continue;
+                if (release.getBoolean("draft") || !release.getBoolean("prerelease")) continue;
                 JSONArray assets = release.getJSONArray("assets");
                 String apkUrl = null, metadataUrl = null;
                 for (int j = 0; j < assets.length(); j++) {

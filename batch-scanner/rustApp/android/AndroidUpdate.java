@@ -37,7 +37,7 @@ public final class AndroidUpdate {
     public static synchronized String update(Context context, boolean open) throws Exception {
         String packageName = context.getPackageName();
         if (PREVIEW_PACKAGE.equals(packageName)) {
-            String message = ExportDocument.update(context, open);
+            String message = ExportDocument.updatePreview(context, open);
             if (open) return status("opened").put("message", message).toString();
             return message.isEmpty() ? status("current").toString()
                     : status("available").put("version", message).put("notes", "")
@@ -63,7 +63,7 @@ public final class AndroidUpdate {
         if (open) {
             if (available == null || available.code <= installedCode) throw new IOException("请重新检查更新");
             openBrowser(context, available.page);
-            return status("opened").put("message", "已打开飞书发行页").toString();
+            return status("opened").put("message", "已请求在浏览器打开飞书发行页").toString();
         }
 
         Release release = new Release(readManifest(endpoint), abi, feishuHost);

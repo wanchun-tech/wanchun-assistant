@@ -18,7 +18,7 @@ enum UpdateResult {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum UpdateAction {
     OpenReleasePage,
     InstallPreview,
@@ -30,11 +30,17 @@ pub(crate) fn update_bar() -> impl IntoElement {
     let action = signal(None::<UpdateAction>);
     let notes = signal(String::new());
     let notice = signal(String::new());
-    let run = move |open: bool| {
+    let show_feedback = signal(false);
+    let run = move |open: bool, automatic: bool| {
         if busy.get() {
+            if !automatic && !show_feedback.get() {
+                show_feedback.set(true);
+                notice.set("正在检查更新…".to_owned());
+            }
             return;
         }
         busy.set(true);
+        show_feedback.set(!automatic);
         if !open {
             action.set(None);
             notes.set(String::new());
@@ -42,18 +48,22 @@ pub(crate) fn update_bar() -> impl IntoElement {
         let progress = if !open {
             "正在检查更新…"
         } else if matches!(action.get(), Some(UpdateAction::OpenReleasePage)) {
-            "正在打开飞书发行页…"
+            "正在请求浏览器打开飞书发行页…"
         } else {
             "正在下载预览更新…"
         };
-        notice.set(progress.to_owned());
+        if !automatic {
+            notice.set(progress.to_owned());
+        }
         spawn(async move {
             let result = jni_bridge::app_update(open).await.and_then(|json| {
                 serde_json::from_str::<UpdateResult>(&json)
                     .map_err(|_| "安卓更新状态无效".to_owned())
             });
             match result {
-                Ok(UpdateResult::Unconfigured) => notice.set("未配置正式更新入口".to_owned()),
+                Ok(UpdateResult::Unconfigured) if show_feedback.get() => {
+                    notice.set("未配置正式更新入口".to_owned());
+                }
                 Ok(UpdateResult::Current) => notice.set("已是当前通道的最新版本".to_owned()),
                 Ok(UpdateResult::Available {
                     version,
@@ -69,15 +79,16 @@ pub(crate) fn update_bar() -> impl IntoElement {
                     }));
                 }
                 Ok(UpdateResult::Opened { message }) => notice.set(message),
-                Err(error) => {
+                Err(error) if show_feedback.get() => {
                     let operation = if open { "更新操作" } else { "检查更新" };
                     notice.set(format!("{operation}失败：{error}"));
                 }
+                Ok(UpdateResult::Unconfigured) | Err(_) => {}
             }
             busy.set(false);
         });
     };
-    STARTUP_CHECK.call_once(|| run(false));
+    STARTUP_CHECK.call_once(|| run(false, true));
 
     view()
         .px_4()
@@ -108,16 +119,17 @@ pub(crate) fn update_bar() -> impl IntoElement {
                 .child(
                     view()
                         .flex_1()
-                        .child(ui::secondary_button("检查更新", move || run(false))),
+                        .child(ui::secondary_button("检查更新", move || {
+                            run(false, false)
+                        })),
                 )
                 .child(when(
                     move || matches!(action.get(), Some(UpdateAction::OpenReleasePage)),
                     move || {
-                        view()
-                            .flex_1()
-                            .child(ui::primary_button("打开飞书发行页", move || {
-                                run(true)
-                            }))
+                        view().flex_1().child(ui::primary_button(
+                            "在浏览器打开飞书发行页",
+                            move || run(true, false),
+                        ))
                     },
                 ))
                 .child(when(
@@ -125,7 +137,9 @@ pub(crate) fn update_bar() -> impl IntoElement {
                     move || {
                         view()
                             .flex_1()
-                            .child(ui::primary_button("更新预览版", move || run(true)))
+                            .child(ui::primary_button("更新预览版", move || {
+                                run(true, false)
+                            }))
                     },
                 )),
         )
