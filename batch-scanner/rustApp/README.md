@@ -55,4 +55,6 @@ curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm h
 
 发下一版时递增 `nsh.json` 的 `build`，并更新 `version`。打包脚本在最终签名的 APK 旁生成同名的 `.apk.json`，记录版本名、安卓版本号和 SHA-256。
 
-每种架构的 APK 和对应元数据必须原名上传到同一个 GitHub 发行版本。正式版使用 `com.piliang.batch`，附件放在正式发布中。预览版使用 `com.piliang.batch.preview`，文件名带 `-preview`，附件放在标记为预发布的版本中。两个通道各自按安卓版本号递增发布，升级包继续使用对应已安装版本的签名。
+每种架构的 APK 和同名元数据按原名归档在同一个 GitHub 发行版本中。正式版使用 `com.piliang.batch`，附件放在正式发行中。预览版使用 `com.piliang.batch.preview`，文件名带 `-preview`，附件放在标为预发布的发行中。两个通道各自按安卓版本号递增发布，升级包继续使用对应已安装版本的签名。
+
+面向国内用户的正式版更新使用万椿 HTTPS 清单和独立飞书只读文档，打包参数和发布流程见[安卓更新接入方案](安卓更新接入方案.md)。
