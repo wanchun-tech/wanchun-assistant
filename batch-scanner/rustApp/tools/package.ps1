@@ -17,6 +17,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Abi = $Abi.ToLowerInvariant()
+
+$updatePackageIds = @('com.piliang.batch', 'com.piliang.batch.preview')
+if ($ApplicationId -iin $updatePackageIds -and $ApplicationId -cnotin $updatePackageIds) {
+    throw '正式版及预览版包名必须使用小写'
+}
+
+$stableUpdate = $ApplicationId -ceq 'com.piliang.batch' -and $Abi -ceq 'arm64-v8a'
 
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -27,10 +35,18 @@ $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\java.exe" } else { "
 $keystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
 if (-not (Test-Path $keystore)) { throw "缺少 debug keystore：$keystore" }
 
-# 官方历史版本都用 debug key 签名，覆盖升级靠它；证书指纹必须一致。
+# 此脚本使用本机密钥库并核对预期证书；公开发行前需按接入方案人工确认签名。
 $expectedCert = "7b946b6579869e69bbfb814748c7a400acfae8a0f480f44d8ad5de81e8085d6c"
 
-$tools = Join-Path $root ".nsh\tools"
+$hostWorkPath = Join-Path $root ".nsh"
+if (-not (Test-Path -LiteralPath $hostWorkPath)) {
+    New-Item -ItemType Directory -Path $hostWorkPath | Out-Null
+}
+$hostWork = Get-Item -LiteralPath $hostWorkPath -Force
+if (-not $hostWork.PSIsContainer -or ($hostWork.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "安卓宿主工作目录必须是工作区内的普通目录"
+}
+$tools = Join-Path $hostWork.FullName "tools"
 $apktool = Join-Path $tools "apktool.jar"
 if (-not (Test-Path $apktool)) {
     New-Item -ItemType Directory -Force -Path $tools | Out-Null
@@ -50,12 +66,24 @@ $platform = Get-ChildItem "$sdk\platforms" -Directory |
 if (-not $platform) { throw "找不到 Android SDK 平台的 android.jar" }
 $javac = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\javac.exe" } else { "javac" }
 $jar = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\jar.exe" } else { "jar" }
-$classes = Join-Path $root ".nsh\export-host-classes"
-New-Item -ItemType Directory -Force -Path $classes | Out-Null
-& $javac --release 8 -encoding UTF-8 -classpath (Join-Path $platform.FullName "android.jar") -d $classes (Join-Path $root "android\ExportDocument.java")
-if ($LASTEXITCODE -ne 0) { throw "编译安卓文件导出桥接失败" }
-& $jar --create --file (Join-Path $root ".nsh\export-host.jar") -C $classes "com/piliang/batch/rusthost"
-if ($LASTEXITCODE -ne 0) { throw "生成安卓文件导出桥接库失败" }
+$classes = Join-Path $hostWork.FullName ("host-classes-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $classes | Out-Null
+try {
+    $hostSources = @('ExportDocument.java', 'AndroidUpdate.java') | ForEach-Object { Join-Path $root "android\$_" }
+    & $javac --release 8 -encoding UTF-8 -classpath (Join-Path $platform.FullName "android.jar") -d $classes @hostSources
+    if ($LASTEXITCODE -ne 0) { throw "编译安卓宿主桥接失败" }
+    & $jar --create --file (Join-Path $hostWork.FullName "export-host.jar") -C $classes "com/piliang/batch/rusthost"
+    if ($LASTEXITCODE -ne 0) { throw "生成安卓宿主桥接库失败" }
+} finally {
+    $cleanupRoot = Get-Item -LiteralPath $hostWork.FullName -Force
+    $cleanupTarget = Get-Item -LiteralPath $classes -Force
+    if (-not $cleanupTarget.PSIsContainer -or $cleanupTarget.FullName -cne $classes -or
+        $cleanupTarget.Parent.FullName -cne $hostWork.FullName -or
+        (($cleanupRoot.Attributes -bor $cleanupTarget.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "安卓宿主类目录路径已变化，需人工清理：$classes"
+    }
+    Remove-Item -LiteralPath $cleanupTarget.FullName -Recurse -Force
+}
 
 Write-Host "==> nsh package ($Abi)" -ForegroundColor Cyan
 Push-Location $root
@@ -79,9 +107,6 @@ $manifestPath = Join-Path $work "AndroidManifest.xml"
 $manifest = Get-Content $manifestPath -Raw -Encoding UTF8
 $permissions = @(
     '<uses-permission android:name="android.permission.INTERNET"/>',
-    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',
-    ('<permission android:name="{0}.UPDATE_RESULT" android:protectionLevel="signature"/>' -f $ApplicationId),
-    ('<uses-permission android:name="{0}.UPDATE_RESULT"/>' -f $ApplicationId),
     '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
@@ -92,6 +117,13 @@ $permissions = @(
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>'
 )
+if ($stableUpdate) {
+    $permissions += @(
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',
+        ('<permission android:name="{0}.UPDATE_RESULT" android:protectionLevel="signature"/>' -f $ApplicationId),
+        ('<uses-permission android:name="{0}.UPDATE_RESULT"/>' -f $ApplicationId)
+    )
+}
 $missing = $permissions | Where-Object {
     $declaration = [regex]::Match($_, '^<[^ ]+ android:name="[^"]+"').Value
     $manifest -notmatch [regex]::Escape($declaration)
@@ -114,6 +146,12 @@ $androidNamespace = "http://schemas.android.com/apk/res/android"
 $application = $manifestXml.SelectSingleNode("/manifest/application")
 $application.SetAttribute("icon", $androidNamespace, "@drawable/wanchun_launcher")
 $application.SetAttribute("roundIcon", $androidNamespace, "@drawable/wanchun_launcher")
+if ($stableUpdate) {
+    $metadata = $manifestXml.CreateElement('meta-data')
+    $metadata.SetAttribute('name', $androidNamespace, 'com.piliang.batch.update.ABI')
+    $metadata.SetAttribute('value', $androidNamespace, $Abi)
+    [void]$application.AppendChild($metadata)
+}
 $manifestXml.Save($manifestPath)
 
 Write-Host "==> apktool b" -ForegroundColor Cyan
@@ -125,7 +163,7 @@ $aligned = Join-Path $out "patched-aligned.apk"
 & "$buildTools\zipalign.exe" -P 16 -f 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
 
-$suffix = if ($ApplicationId -eq "com.piliang.batch") { "" } else { "-preview" }
+$suffix = if ($ApplicationId -ceq "com.piliang.batch") { "" } else { "-preview" }
 $final = Join-Path $out ("wanchun-assistant-rust-{0}{1}.apk" -f $Abi, $suffix)
 Write-Host "==> apksigner 重签" -ForegroundColor Cyan
 & "$buildTools\apksigner.bat" sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $final $aligned
@@ -133,6 +171,7 @@ if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败" }
 
 Write-Host "==> 校验" -ForegroundColor Cyan
 $certs = & "$buildTools\apksigner.bat" verify --print-certs $final
+if ($LASTEXITCODE -ne 0) { throw "APK 签名校验失败" }
 $certLine = ($certs | Select-String "SHA-256 digest").ToString()
 if ($certLine -notmatch $expectedCert) { throw "签名证书不一致：$certLine" }
 
@@ -140,19 +179,23 @@ if ($certLine -notmatch $expectedCert) { throw "签名证书不一致：$certLin
 if ($LASTEXITCODE -ne 0) { throw "16KB 对齐校验失败" }
 
 $badging = & "$buildTools\aapt2.exe" dump badging $final
+if ($LASTEXITCODE -ne 0) { throw "读取签名 APK 元数据失败" }
 $packageLine = ($badging | Select-String "^package:").ToString()
 $abiLine = ($badging | Select-String "native-code:").ToString()
-if ($packageLine -notmatch [regex]::Escape("name='$ApplicationId'")) { throw "包名不对：$packageLine" }
+$apkPackage = [regex]::Match($packageLine, "^package: name='([^']+)'").Groups[1].Value
+if ($apkPackage -cne $ApplicationId) { throw "包名不对：$packageLine" }
+$apkVersion = [regex]::Match($packageLine, " versionName='([^']*)'").Groups[1].Value
+$apkBuild = [regex]::Match($packageLine, " versionCode='([0-9]+)'").Groups[1].Value
 $config = Get-Content (Join-Path $root "nsh.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($packageLine -notmatch [regex]::Escape("versionName='$($config.version)'") -or
-    $packageLine -notmatch [regex]::Escape("versionCode='$($config.build)'")) { throw "APK 版本不对：$packageLine" }
+if ($apkVersion -cne $config.version -or $apkBuild -cne [string]$config.build) { throw "APK 版本不对：$packageLine" }
 if ($abiLine.Trim() -ne "native-code: '$Abi'") { throw "ABI 不对：$abiLine" }
 
 $size = (Get-Item $final).Length
 $sha = (Get-FileHash $final -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$final.json", (@{
-    version = $config.version
-    versionCode = $config.build
+    version = $apkVersion
+    versionCode = [long]$apkBuild
+    sizeBytes = [long]$size
     sha256 = $sha
 } | ConvertTo-Json))
 Write-Host ""

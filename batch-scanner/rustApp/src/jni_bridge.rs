@@ -207,11 +207,12 @@ pub async fn share_xlsx(path: std::path::PathBuf) -> Result<(), nsh_core::share:
 fn host_class<'local>(
     env: &mut jni::JNIEnv<'local>,
     context: &jni::objects::JObject<'_>,
+    class_name: &str,
 ) -> jni::errors::Result<jni::objects::JClass<'local>> {
     let loader = env
         .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
         .l()?;
-    let name = env.new_string("com.piliang.batch.rusthost.ExportDocument")?;
+    let name = env.new_string(class_name)?;
     Ok(env
         .call_method(
             loader,
@@ -224,7 +225,7 @@ fn host_class<'local>(
 }
 
 #[cfg(target_os = "android")]
-pub async fn app_update(install: bool) -> Result<String, String> {
+pub async fn app_update(open: bool) -> Result<String, String> {
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<String, String> {
@@ -236,14 +237,14 @@ pub async fn app_update(install: bool) -> Result<String, String> {
                 use jni::errors::Error;
 
                 let context = current_application(env).ok_or(Error::NullPtr("Application"))?;
-                let class = host_class(env, &context)?;
+                let class = host_class(env, &context, "com.piliang.batch.rusthost.AndroidUpdate")?;
                 let value = env.call_static_method(
                     class,
                     "update",
                     "(Landroid/content/Context;Z)Ljava/lang/String;",
                     &[
                         (&context).into(),
-                        jni::objects::JValue::Bool(u8::from(install)),
+                        jni::objects::JValue::Bool(u8::from(open)),
                     ],
                 )?;
                 let value = jni::objects::JString::from(value.l()?);
@@ -254,7 +255,7 @@ pub async fn app_update(install: bool) -> Result<String, String> {
                     let cause = env.exception_occurred();
                     let _ = env.exception_clear();
                     if let Ok(cause) = cause {
-                        if let Ok(message) = call_string(&mut env, cause.as_ref(), "toString") {
+                        if let Ok(message) = call_string(&mut env, cause.as_ref(), "getMessage") {
                             return message;
                         }
                     }
@@ -265,6 +266,27 @@ pub async fn app_update(install: bool) -> Result<String, String> {
         let _ = send.send(result);
     });
     receive.await.map_err(|_| "安卓更新任务已结束".to_owned())?
+}
+
+#[cfg(target_os = "android")]
+pub fn update_download_progress(cancel: bool) -> Option<i32> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env.with_local_frame(16, |env| {
+        let context = current_application(env).ok_or(jni::errors::Error::NullPtr("Application"))?;
+        let class = host_class(env, &context, "com.piliang.batch.rusthost.AndroidUpdate")?;
+        env.call_static_method(
+            class,
+            "downloadProgress",
+            "(Z)I",
+            &[jni::objects::JValue::Bool(u8::from(cancel))],
+        )?
+        .i()
+    });
+    if matches!(result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.ok()
 }
 
 #[cfg(target_os = "android")]
@@ -290,7 +312,7 @@ pub async fn save_xlsx(path: std::path::PathBuf) -> Result<bool, String> {
         let mut env = vm.attach_current_thread()?;
         let result = env.with_local_frame(16, |env| {
             let activity = current_activity(env).ok_or(Error::NullPtr("Activity"))?;
-            let class = host_class(env, &activity)?;
+            let class = host_class(env, &activity, "com.piliang.batch.rusthost.ExportDocument")?;
             env.register_native_methods(
                 &class,
                 &[NativeMethod {
