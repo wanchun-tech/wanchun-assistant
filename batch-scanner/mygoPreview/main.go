@@ -146,14 +146,22 @@ func inventoryView() {
 			}
 		})
 	}
-	doScan := func() {
-		run("正在打开相机", func() (string, error) {
-			raw, err := scanner.Read(context.Background())
+	doScan := func(fromImage bool) {
+		pending := "正在打开相机"
+		if fromImage {
+			pending = "请选择二维码图片"
+		}
+		run(pending, func() (string, error) {
+			raw, err := scanner.Read(context.Background(), fromImage)
 			if err != nil {
 				return "", fmt.Errorf("扫码失败：%w", err)
 			}
 			return raw, nil
 		}, func(raw string) {
+			if raw == "" {
+				status.Set("已取消扫码")
+				return
+			}
 			value := deviceCode(raw)
 			if value == "" {
 				status.Set("未取得设备编码")
@@ -167,17 +175,15 @@ func inventoryView() {
 	changeRegistration := func(index int, value, raw, message string, timestamp int64) {
 		tableIndex := selected.Get()
 		updated := updateSlot(tables.Get(), tableIndex, index, value, raw, timestamp)
-		var reopened *workbook
+		next := *current.Get()
+		next.slots = slices.Clone(next.slots)
+		slot := &next.slots[index]
+		slot.code, slot.changed = value, value != slot.originalCode
 		run("正在保存登记进度", func() (string, error) {
-			var err error
-			reopened, err = store.open(updated[tableIndex])
-			if err != nil {
-				return "", err
-			}
 			return "", store.save(updated)
 		}, func(string) {
 			tables.Set(updated)
-			selectTable(tableIndex, reopened)
+			selectTable(tableIndex, &next)
 			status.Set(message)
 		})
 	}
@@ -321,7 +327,8 @@ func inventoryView() {
 					}
 					return ""
 				})
-				ui.Button("扫描二维码").Style(s.MinHeight(48)).Disabled(unavailable).OnClick(doScan)
+				ui.Button("扫描二维码").Style(s.MinHeight(48)).Disabled(unavailable).OnClick(func() { doScan(false) })
+				ui.Button("从图片识别二维码").Disabled(unavailable).OnClick(func() { doScan(true) })
 				ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
 				ui.PrimaryButton("确认填入").Style(s.MinHeight(48)).Disabled(func() bool {
 					return unavailable() || strings.TrimSpace(code.Get()) == ""

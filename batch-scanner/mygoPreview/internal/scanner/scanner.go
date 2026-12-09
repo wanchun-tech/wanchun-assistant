@@ -10,8 +10,12 @@ type scanReply struct {
 	Text string `json:"text"`
 }
 
-func Read(ctx context.Context) (string, error) {
+func Read(ctx context.Context, fromImage bool) (string, error) {
 	var result scanReply
-	err := mygo.Native("wanchun_preview_qr").Call(ctx, "scan", nil, &result)
+	method := "scan"
+	if fromImage {
+		method = "scanImage"
+	}
+	err := mygo.Native("wanchun_preview_qr").Call(ctx, method, nil, &result)
 	return result.Text, err
 }

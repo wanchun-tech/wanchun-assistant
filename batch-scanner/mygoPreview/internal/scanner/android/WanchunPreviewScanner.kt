@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.google.zxing.RGBLuminanceSource
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
@@ -32,6 +35,10 @@ private const val FAILURE = "scanFailure"
 
 class WanchunPreviewScanner : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        if (method == "scanImage") {
+            pickImage(reply)
+            return
+        }
         if (method != "scan") {
             reply.failure(PluginFailure("NoMethod", method))
             return
@@ -56,6 +63,59 @@ class WanchunPreviewScanner : MyGoPlugin {
             }
         }
     }
+    private fun pickImage(reply: PluginReply) {
+        val resolver = PluginHost.activity?.contentResolver
+        if (resolver == null) {
+            reply.failure(PluginFailure("NoActivity", "无法打开图片选择器"))
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        try {
+            PluginHost.startForResult(intent) { code, data ->
+                val uri = data?.data
+                if (code != Activity.RESULT_OK || uri == null) {
+                    reply.success(null)
+                } else {
+                    Thread {
+                        try {
+                            val codes = imageCodes(resolver, uri)
+                            when (codes.size) {
+                                1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single()))
+                                0 -> reply.failure(PluginFailure("NoCode", "图片中未识别到二维码"))
+                                else -> reply.failure(PluginFailure("MultipleCodes", "图片中有多个二维码，请只保留一个"))
+                            }
+                        } catch (_: Exception) {
+                            reply.failure(PluginFailure("ImageReadFailed", "无法读取所选图片"))
+                        }
+                    }.start()
+                }
+            }
+        } catch (_: RuntimeException) {
+            reply.failure(PluginFailure("StartFailed", "无法打开图片选择器"))
+        }
+    }
+
+    private fun imageCodes(resolver: android.content.ContentResolver, uri: Uri): Set<String> {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        require(options.outWidth > 0 && options.outHeight > 0)
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 4096) {
+            options.inSampleSize *= 2
+        }
+        val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            ?: error("图片不可读")
+        try {
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            return readCodes(QRCodeMultiReader(), BinaryBitmap(HybridBinarizer(source)))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
 }
 
 class WanchunPreviewScanActivity : ComponentActivity() {
@@ -133,15 +193,7 @@ class WanchunPreviewScanActivity : ComponentActivity() {
             buffer.get(pixels, row * width, width)
         }
         val source = PlanarYUVLuminanceSource(pixels, width, height, 0, 0, width, height, false)
-        return try {
-            reader.decodeMultiple(BinaryBitmap(HybridBinarizer(source)))
-                .mapNotNull { it.text?.takeIf { text -> text.isNotBlank() } }
-                .toSet()
-        } catch (error: ReaderException) {
-            emptySet()
-        } finally {
-            reader.reset()
-        }
+        return readCodes(reader, BinaryBitmap(HybridBinarizer(source)))
     }
 
     override fun onDestroy() {
@@ -149,4 +201,12 @@ class WanchunPreviewScanActivity : ComponentActivity() {
         executor.shutdown()
         super.onDestroy()
     }
+}
+
+private fun readCodes(reader: QRCodeMultiReader, bitmap: BinaryBitmap): Set<String> = try {
+    reader.decodeMultiple(bitmap).mapNotNull { it.text?.takeIf(String::isNotBlank) }.toSet()
+} catch (_: ReaderException) {
+    emptySet()
+} finally {
+    reader.reset()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,48 @@ var operationSequence atomic.Uint64
 //go:embed catalog.txt
 var builtInCatalog string
 
+type location struct{ floor, room, bed, kind string }
+
+var codeSeparators = strings.NewReplacer("-", "_", " ", "_")
+
+func normalizedCode(code string) string {
+	return codeSeparators.Replace(strings.ToUpper(strings.TrimSpace(code)))
+}
+
+var locations = func() map[string]location {
+	items := make(map[string]location)
+	for line := range strings.SplitSeq(strings.TrimSpace(builtInCatalog), "\n") {
+		parts := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
+		code := parts[3]
+		kind, _, _ := strings.Cut(code, "_")
+		items[code] = location{parts[0], parts[1], parts[2], kind}
+	}
+	return items
+}()
+
+func locationLabel(code string) string {
+	spot, ok := locations[normalizedCode(code)]
+	if !ok {
+		return code
+	}
+	label := spot.floor + " " + spot.room
+	if spot.bed != "" {
+		label += " · " + spot.bed + "床"
+	}
+	kind := "跌倒 L4P"
+	if spot.kind == "X1" {
+		kind = "生命体征 X1"
+	}
+	return label + " · " + kind
+}
+
+func matchesLocation(code, kind, floor, room string) bool {
+	spot := locations[normalizedCode(code)]
+	return (kind == "" || spot.kind == kind) &&
+		(floor == "" || spot.floor == floor) &&
+		(room == "" || spot.room == room)
+}
+
 func deviceTools(codes func() []string, leave func()) {
 	view := ui.Current()
 	found := ui.NewSignalFunc([]devices.Device(nil), nil)
@@ -28,6 +71,28 @@ func deviceTools(codes func() []string, leave func()) {
 	concurrency := ui.NewSignal("5")
 	list := ui.NewSignal("")
 	filter := ui.NewSignal("")
+	kind := ui.NewSignal("全部类型")
+	floor := ui.NewSignal("全部楼层")
+	room := ui.NewSignal("")
+	matches := func(code string) bool {
+		k, f := kind.Get(), floor.Get()
+		if k == "全部类型" {
+			k = ""
+		}
+		if f == "全部楼层" {
+			f = ""
+		}
+		return matchesLocation(code, k, f, strings.TrimSpace(room.Get()))
+	}
+	filteredCodes := func() []string {
+		return slices.DeleteFunc(parseCodes(list.Get(), filter.Get()), func(code string) bool { return !matches(code) })
+	}
+	visibleDevices := ui.NewMemoFunc(func() []devices.Device {
+		return slices.DeleteFunc(slices.Clone(found.Get()), func(item devices.Device) bool { return !matches(item.Name) })
+	}, slices.Equal)
+	progress := ui.NewSignal("")
+	historyPage := ui.NewSignal(0)
+	confirmClear := ui.NewSignal(false)
 	history := ui.NewSignalFunc([]devices.Record(nil), nil)
 	showHistory := ui.NewSignal(false)
 	busy := ui.NewSignal(false)
@@ -69,6 +134,7 @@ func deviceTools(codes func() []string, leave func()) {
 		stopping = false
 		busy.Set(true)
 		status.Set(pending)
+		progress.Set("")
 		go func() {
 			apply, err := operation(id)
 			view.Post(func() {
@@ -113,6 +179,8 @@ func deviceTools(codes func() []string, leave func()) {
 			data, err := devices.ReadProvisionData(ctx)
 			return func() {
 				history.Set(data.History)
+				historyPage.Set(0)
+				confirmClear.Set(false)
 				if initial {
 					concurrency.Set(strconv.Itoa(min(5, max(1, data.Concurrency))))
 					retry.Set(data.RetryOnce)
@@ -125,33 +193,61 @@ func deviceTools(codes func() []string, leave func()) {
 		})
 	}
 
-	provision := func(addresses []string, skipped, parallel int, retryOnce bool) {
+	provision := func(addresses []string, skipped, parallel int, retryOnce, batch bool) {
 		if len(addresses) == 0 {
 			status.Set("没有可配网的设备，请先扫描并核对清单")
 			return
 		}
 		names := make(map[string]string, len(addresses))
+		labels := make(map[string]string, len(addresses))
 		for _, item := range found.Get() {
 			names[item.Address] = item.Name
+			labels[item.Address] = locationLabel(item.Name)
 		}
 		run("等待配网确认或设备响应", func(id string) (func(), error) {
+			progressContext, stopProgress := context.WithCancel(context.Background())
+			defer stopProgress()
+			go func() {
+				ticker := time.NewTicker(300 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-progressContext.Done():
+						return
+					case <-ticker.C:
+						ctx, done := context.WithTimeout(progressContext, time.Second)
+						items, err := devices.ReadProgress(ctx, id)
+						done()
+						if err != nil || len(items) == 0 {
+							continue
+						}
+						var lines []string
+						for _, item := range items {
+							lines = append(lines, fmt.Sprintf("%s · %s · %s", names[item.Address], labels[item.Address], item.Message))
+						}
+						view.Post(func() {
+							if !disposed && activeID == id {
+								progress.Set(strings.Join(lines, "\n"))
+							}
+						})
+					}
+				}
+			}()
 			reports, err := devices.Provision(context.Background(), devices.ProvisionRequest{
-				ID: id, Addresses: addresses, RetryOnce: retryOnce, Concurrency: parallel,
+				ID: id, Addresses: addresses, RetryOnce: retryOnce, Concurrency: parallel, Labels: labels, Batch: batch,
 			})
 			return func() {
-				lines := make([]string, 0, len(reports)+1)
-				var succeeded int
+				lines := make([]string, 0, len(reports))
 				for _, report := range reports {
 					result := "失败"
 					if report.OK {
-						succeeded++
 						result = "成功"
 					}
 					lines = append(lines, fmt.Sprintf("%s · %s · %s（%d 次）",
 						names[report.Address], result, report.Message, report.Attempts))
 				}
-				summary := fmt.Sprintf("成功 %d 台，失败 %d 台，未匹配 %d 台", succeeded, len(reports)-succeeded, skipped)
-				status.Set(strings.Join(append([]string{summary}, lines...), "\n"))
+				status.Set(batchSummary(reports, skipped))
+				progress.Set(strings.Join(lines, "\n"))
 			}, err
 		})
 	}
@@ -163,8 +259,9 @@ func deviceTools(codes func() []string, leave func()) {
 		ui.Button("扫描附近设备").Disabled(busy).OnClick(scan)
 		ui.Button("取消当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
 		ui.Text(status)
-		ui.For(found, func(device devices.Device) string { return device.Address }, func(device devices.Device) {
-			ui.Button(fmt.Sprintf("%s · %s · %d dBm", device.Name, device.Address, device.RSSI)).
+		ui.Text(progress)
+		ui.For(visibleDevices, func(device devices.Device) string { return device.Address }, func(device devices.Device) {
+			ui.Button(fmt.Sprintf("%s · %s · %d dBm", device.Name+" · "+locationLabel(device.Name), device.Address, device.RSSI)).
 				Disabled(busy).OnClick(func() { selected.Set(device.Address) })
 		})
 		ui.Text(func() string {
@@ -174,15 +271,18 @@ func deviceTools(codes func() []string, leave func()) {
 			return "已选择 " + selected.Get()
 		})
 		ui.Button("给所选设备配网").Disabled(func() bool { return busy.Get() || selected.Get() == "" }).
-			OnClick(func() { provision([]string{selected.Get()}, 0, 1, false) })
-		ui.Button("载入内置清单（266 台）").Disabled(busy).OnClick(func() { list.Set(builtInCatalog) })
+			OnClick(func() { provision([]string{selected.Get()}, 0, 1, false, false) })
+		ui.Button("载入内置清单（266 台）").Disabled(busy).OnClick(func() { list.Set(strings.Join(parseCodes(builtInCatalog, ""), "\n")) })
 		ui.Button("载入当前表格的登记编码").Disabled(busy).OnClick(func() { list.Set(strings.Join(codes(), "\n")) })
 		ui.Button("清空清单").Disabled(busy).OnClick(func() { list.Set("") })
 		ui.Text("粘贴设备编码清单")
 		ui.TextArea(list).ReadOnly(busy).Lines(3, 6)
 		ui.TextInput(filter).Label("筛选编码").Disabled(busy)
+		ui.Select(kind, []string{"全部类型", "X1", "L4P"})
+		ui.Select(floor, []string{"全部楼层", "2楼", "3楼", "3A楼", "5楼"})
+		ui.TextInput(room).Label("筛选房间").Disabled(busy)
 		ui.Text(func() string {
-			return fmt.Sprintf("清单 %d 台，筛选后 %d 台", len(parseCodes(list.Get(), "")), len(parseCodes(list.Get(), filter.Get())))
+			return fmt.Sprintf("清单 %d 台，筛选后 %d 台", len(parseCodes(list.Get(), "")), len(filteredCodes()))
 		})
 		ui.TextInput(concurrency).Label("并发数（1–5）").Disabled(busy)
 		ui.Checkbox(retry, "批量配网失败时重试一次").Disabled(busy)
@@ -193,26 +293,76 @@ func deviceTools(codes func() []string, leave func()) {
 					status.Set("并发数须为 1 到 5")
 					return
 				}
-				addresses, skipped := matchBatch(parseCodes(list.Get(), filter.Get()), found.Get())
-				provision(addresses, skipped, parallel, retry.Get())
+				addresses, skipped := matchBatch(filteredCodes(), found.Get())
+				provision(addresses, skipped, parallel, retry.Get(), true)
 			})
+		ui.Button("保存设置").Disabled(busy).OnClick(func() {
+			parallel, err := strconv.Atoi(strings.TrimSpace(concurrency.Get()))
+			if err != nil || parallel < 1 || parallel > 5 {
+				status.Set("并发数须为 1 到 5")
+				return
+			}
+			retryOnce := retry.Get()
+			run("请确认 Wi-Fi 设置", func(id string) (func(), error) {
+				err := devices.SaveSettings(context.Background(), devices.ProvisionRequest{
+					ID: id, Concurrency: parallel, RetryOnce: retryOnce,
+				})
+				return func() { status.Set("已保存配网设置") }, err
+			})
+		})
 		ui.Button("查看配网历史").Disabled(busy).OnClick(func() { readData(false) })
 		ui.Show(showHistory, func() {
+			const pageSize = 20
 			ui.Text(func() string {
 				var report strings.Builder
-				for _, record := range history.Get() {
+				items := history.Get()
+				start := min(historyPage.Get()*pageSize, len(items))
+				if len(items) == 0 {
+					return "暂无配网历史"
+				}
+				for _, record := range items[start:min(start+pageSize, len(items))] {
 					result := "失败"
 					if record.OK {
 						result = "成功"
 					}
-					fmt.Fprintf(&report, "%s · %s · %s · %s\n", time.UnixMilli(record.Time).Format("2006-01-02 15:04"), record.Code, result, record.Message)
+					fmt.Fprintf(&report, "%s · %s · %s · %s · %s\n", time.UnixMilli(record.Time).Format("2006-01-02 15:04"), record.Code, record.Label, result, record.Message)
 				}
 				return report.String()
 			})
-			ui.Button("收起配网历史").OnClick(func() { showHistory.Set(false) })
+			ui.Button("上一页").Disabled(func() bool { return historyPage.Get() == 0 }).OnClick(func() { historyPage.Set(historyPage.Get() - 1) })
+			ui.Button("下一页").Disabled(func() bool { return (historyPage.Get()+1)*pageSize >= len(history.Get()) }).OnClick(func() { historyPage.Set(historyPage.Get() + 1) })
+			ui.Button("清空配网记录").Disabled(busy).OnClick(func() { confirmClear.Set(true) })
+			ui.Show(confirmClear, func() {
+				ui.Text("清空全部配网记录？")
+				ui.Button("确认清空").Disabled(busy).OnClick(func() {
+					run("正在清空配网记录", func(string) (func(), error) {
+						ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
+						defer done()
+						err := devices.ClearHistory(ctx)
+						return func() {
+							history.Set(nil)
+							historyPage.Set(0)
+							confirmClear.Set(false)
+							status.Set("已清空配网记录")
+						}, err
+					})
+				})
+				ui.Button("保留记录").OnClick(func() { confirmClear.Set(false) })
+			})
+			ui.Button("收起配网历史").OnClick(func() { showHistory.Set(false); confirmClear.Set(false) })
 		})
 	})
 	readData(true)
+}
+
+func batchSummary(results []devices.Result, skipped int) string {
+	var succeeded int
+	for _, result := range results {
+		if result.OK {
+			succeeded++
+		}
+	}
+	return fmt.Sprintf("成功 %d 台，失败 %d 台，未匹配 %d 台", succeeded, len(results)-succeeded, skipped)
 }
 
 func parseCodes(text, filter string) []string {
@@ -239,7 +389,7 @@ func parseCodes(text, filter string) []string {
 func matchBatch(codes []string, found []devices.Device) ([]string, int) {
 	byName := make(map[string]string, len(found))
 	for _, device := range found {
-		key := strings.ToUpper(strings.TrimSpace(device.Name))
+		key := normalizedCode(device.Name)
 		if address, ok := byName[key]; !ok {
 			byName[key] = device.Address
 		} else if address != device.Address {
@@ -250,7 +400,7 @@ func matchBatch(codes []string, found []devices.Device) ([]string, int) {
 	var addresses []string
 	skipped := 0
 	for _, raw := range codes {
-		code := strings.ToUpper(strings.TrimSpace(raw))
+		code := normalizedCode(raw)
 		if code == "" || seen[code] {
 			continue
 		}

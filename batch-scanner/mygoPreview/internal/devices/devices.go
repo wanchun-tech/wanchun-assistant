@@ -23,10 +23,12 @@ type Device struct {
 }
 
 type ProvisionRequest struct {
-	ID          string   `json:"id"`
-	Addresses   []string `json:"addresses"`
-	RetryOnce   bool     `json:"retryOnce"`
-	Concurrency int      `json:"concurrency"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Batch       bool              `json:"batch,omitempty"`
+	ID          string            `json:"id"`
+	Addresses   []string          `json:"addresses"`
+	RetryOnce   bool              `json:"retryOnce"`
+	Concurrency int               `json:"concurrency"`
 }
 
 type Result struct {
@@ -37,6 +39,7 @@ type Result struct {
 }
 
 type Record struct {
+	Label   string `json:"label"`
 	Time    int64  `json:"t"`
 	Code    string `json:"code"`
 	OK      bool   `json:"ok"`
@@ -73,4 +76,25 @@ func Provision(ctx context.Context, request ProvisionRequest) ([]Result, error) 
 
 func Cancel(ctx context.Context, id string) error {
 	return mygo.Native(plugin).Call(ctx, "cancel", map[string]string{"id": id}, nil)
+}
+
+type Progress struct {
+	Address string `json:"address"`
+	Message string `json:"message"`
+}
+
+func ReadProgress(ctx context.Context, id string) ([]Progress, error) {
+	var response struct {
+		Progress []Progress `json:"progress"`
+	}
+	err := mygo.Native(plugin).Call(ctx, "progress", map[string]string{"id": id}, &response)
+	return response.Progress, err
+}
+
+func ClearHistory(ctx context.Context) error {
+	return mygo.Native(plugin).Call(ctx, "clearHistory", nil, nil)
+}
+
+func SaveSettings(ctx context.Context, request ProvisionRequest) error {
+	return mygo.Native(plugin).Call(ctx, "saveSettings", request, nil)
 }

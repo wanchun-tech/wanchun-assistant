@@ -27,16 +27,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
 class WanchunPreviewDevices : MyGoPlugin {
     private class Operation(val id: String, val activity: Activity, val reply: PluginReply) {
+        val progress = linkedMapOf<String, JSONObject>()
         var job: Job? = null
         var dialog: AlertDialog? = null
         var lifecycle: LifecycleEventObserver? = null
@@ -57,13 +53,19 @@ class WanchunPreviewDevices : MyGoPlugin {
             }
             return
         }
-        if (method == "provisionData") {
+        if (method == "provisionData" || method == "clearHistory") {
             val activity = PluginHost.activity
             if (activity == null) {
                 reply.failure(PluginFailure("NoActivity", "配网记录不可用"))
             } else {
                 try {
                     val store = ProvisionStore(activity)
+                    if (method == "clearHistory") {
+                        check(active == null)
+                        store.clearHistory()
+                        reply.success(null)
+                        return
+                    }
                     val settings = store.settings()
                     reply.success(JSONObject().put("concurrency", settings.optInt("concurrency", 5))
                         .put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.history()))
@@ -78,6 +80,11 @@ class WanchunPreviewDevices : MyGoPlugin {
             reply.failure(PluginFailure("InvalidOperation", "设备操作标识无效"))
             return
         }
+        if (method == "progress") {
+            val progress = active?.takeIf { it.id == id.toString() }?.progress
+            reply.success(JSONObject().put("progress", JSONArray(progress?.values.orEmpty())))
+            return
+        }
         if (method == "cancel") {
             cancelledThrough = maxOf(cancelledThrough, id)
             active?.takeIf { it.id == id.toString() }?.let(::cancel)
@@ -88,7 +95,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             reply.failure(PluginFailure("Cancelled", "已取消"))
             return
         }
-        if (method != "scan" && method != "provision") {
+        if (method != "scan" && method != "provision" && method != "saveSettings") {
             reply.failure(PluginFailure("NoMethod", "不支持此设备操作"))
             return
         }
@@ -114,6 +121,15 @@ class WanchunPreviewDevices : MyGoPlugin {
         if (method == "scan") {
             discovered = emptyMap()
             requestScanPermissions(operation)
+            return
+        }
+
+        if (method == "saveSettings") {
+            try {
+                prompt(operation, args, saveOnly = true)
+            } catch (_: RuntimeException) {
+                fail(operation, "SettingsUnavailable", "无法打开配网设置")
+            }
             return
         }
 
@@ -207,17 +223,17 @@ class WanchunPreviewDevices : MyGoPlugin {
         })
     }
 
-    private fun prompt(operation: Operation, args: JSONObject) {
+    private fun prompt(operation: Operation, args: JSONObject, saveOnly: Boolean = false) {
         val array = args.optJSONArray("addresses") ?: JSONArray()
         val addresses = (0 until array.length()).map { array.optString(it) }.distinct()
-        if (addresses.isEmpty() || addresses.any { it !in discovered || !BluetoothAdapter.checkBluetoothAddress(it) }) {
+        if (!saveOnly && (addresses.isEmpty() || addresses.any { it !in discovered || !BluetoothAdapter.checkBluetoothAddress(it) })) {
             fail(operation, "NotFound", "只允许给本次扫描到的设备配网，请重新扫描")
             return
         }
         val activity = operation.activity
         val store = ProvisionStore(activity)
         val settings = store.settings()
-        store.history() // Ensure a damaged history is surfaced before starting any connections.
+        if (!saveOnly) store.history() // Surface damaged history before starting connections.
         val ssid = EditText(activity).apply {
             hint = "Wi-Fi 名称"
             isSingleLine = true
@@ -238,11 +254,11 @@ class WanchunPreviewDevices : MyGoPlugin {
             addView(password)
         }
         val dialog = AlertDialog.Builder(activity)
-            .setTitle(if (addresses.size == 1) "单台 Wi-Fi 配网" else "给 ${addresses.size} 台设备配网")
+            .setTitle(if (saveOnly) "Wi-Fi 设置" else if (addresses.size == 1) "单台 Wi-Fi 配网" else "给 ${addresses.size} 台设备配网")
             .setView(content)
             .setNegativeButton("取消", null)
             .setNeutralButton("读取当前 Wi-Fi", null)
-            .setPositiveButton("开始", null)
+            .setPositiveButton(if (saveOnly) "保存设置" else "开始", null)
             .create()
         operation.dialog = dialog
         dialog.setOnDismissListener {
@@ -262,24 +278,30 @@ class WanchunPreviewDevices : MyGoPlugin {
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val network = ssid.text.toString()
-            if (network.isBlank()) {
+            if (!saveOnly && network.isBlank()) {
                 ssid.error = "请输入 Wi-Fi 名称"
                 return@setOnClickListener
             }
             val secret = password.text.toString()
             val concurrency = args.optInt("concurrency", 1).coerceIn(1, 5)
             val retry = args.optBoolean("retryOnce")
+            val saveBatchOptions = saveOnly || args.optBoolean("batch")
             try {
                 val previousConcurrency = settings.optInt("concurrency", 5)
                 val previousRetry = settings.optBoolean("retryOnce", true)
-                store.saveSettings(network, secret, if (addresses.size > 1) concurrency else previousConcurrency,
-                    if (addresses.size > 1) retry else previousRetry)
+                store.saveSettings(network, secret, if (saveBatchOptions) concurrency else previousConcurrency,
+                    if (saveBatchOptions) retry else previousRetry)
             } catch (_: Exception) {
                 ssid.error = "无法保存配网设置"
                 return@setOnClickListener
             }
             password.text.clear()
-            run(operation) { provision(operation, addresses, network, secret, retry, concurrency, store) }
+            if (saveOnly) {
+                if (release(operation)) operation.reply.success(null)
+                return@setOnClickListener
+            }
+            val labels = args.optJSONObject("labels") ?: JSONObject()
+            run(operation) { provision(operation, addresses, network, secret, retry, concurrency, labels, store) }
             dialog.dismiss()
         }
     }
@@ -293,39 +315,43 @@ class WanchunPreviewDevices : MyGoPlugin {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun CoroutineScope.provision(
+    private suspend fun provision(
         operation: Operation,
         addresses: List<String>,
         ssid: String,
         password: String,
         retryOnce: Boolean,
         concurrency: Int,
+        labels: JSONObject,
         store: ProvisionStore,
-    ): JSONObject = coroutineScope {
+    ): JSONObject {
         val adapter = operation.activity.getSystemService(BluetoothManager::class.java)?.adapter
             ?: error("蓝牙不可用")
-        val gate = Semaphore(concurrency)
-        val results = addresses.map { address -> async { gate.withPermit {
-            val device = adapter.getRemoteDevice(address)
-            var attempts = 1
-            var result = BlufiSession(operation.activity.applicationContext, device, ssid, password).run()
-            if (!result.success && retryOnce) {
-                ensureActive()
-                attempts++
-                result = BlufiSession(operation.activity.applicationContext, device, ssid, password).run()
-            }
-            val record = JSONObject().put("t", System.currentTimeMillis())
-                .put("code", discovered[address]).put("label", discovered[address])
-                .put("ssid", ssid).put("ok", result.success).put("attempts", attempts)
-                .put("message", result.message)
-            try {
-                store.addRecord(record)
-            } catch (_: Exception) {
-                throw IllegalStateException("设备已返回结果，但保存配网历史失败")
-            }
-            record.put("address", address)
-        } } }.awaitAll()
-        JSONObject().put("results", JSONArray(results))
+        fun update(address: String, message: String) {
+            operation.progress[address] = JSONObject().put("address", address).put("message", message)
+        }
+        addresses.forEach { update(it, "等待") }
+        val results = runBatch(addresses, concurrency, retryOnce,
+            attempt = { address, attempt ->
+                update(address, if (attempt == 1) "正在配网" else "正在重试")
+                val device = adapter.getRemoteDevice(address)
+                BlufiSession(operation.activity.applicationContext, device, ssid, password).run()
+            },
+            completed = { address, attempts, result ->
+                val record = JSONObject().put("t", System.currentTimeMillis())
+                    .put("code", discovered[address]).put("label", labels.optString(address, discovered[address].orEmpty()))
+                    .put("ssid", ssid).put("ok", result.success).put("attempts", attempts)
+                    .put("message", result.message)
+                try {
+                    store.addRecord(record)
+                } catch (_: Exception) {
+                    throw IllegalStateException("设备已返回结果，但保存配网历史失败")
+                }
+                update(address, (if (result.success) "成功：" else "失败：") + result.message)
+                record.put("address", address)
+            },
+        )
+        return JSONObject().put("results", JSONArray(results))
     }
 
     private fun run(operation: Operation, work: suspend CoroutineScope.() -> JSONObject) {

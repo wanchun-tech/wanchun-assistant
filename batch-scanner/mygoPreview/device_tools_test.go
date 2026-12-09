@@ -22,3 +22,38 @@ func TestMatchBatch(t *testing.T) {
 		t.Fatalf("匹配地址 = %v，未匹配数量 = %d", got, skipped)
 	}
 }
+
+func TestCatalogParsingAndLocationFilter(t *testing.T) {
+	if len(parseCodes(builtInCatalog, "")) != 266 || len(locations) != 266 {
+		t.Fatal("incorrect built-in catalog size")
+	}
+	input := "201 X1_S01B06N818， X1_S01B06N818;L4P_S02B03N662\r\nother"
+	want := []string{"X1_S01B06N818", "L4P_S02B03N662", "other"}
+	if got := parseCodes(input, ""); !slices.Equal(got, want) {
+		t.Fatalf("parsed %v", got)
+	}
+	if got := parseCodes(input, "l4p"); !slices.Equal(got, want[1:2]) {
+		t.Fatalf("filtered %v", got)
+	}
+	if got := locationLabel(" x1-s01b06n818 "); got != "2楼 201 · 1床 · 生命体征 X1" {
+		t.Fatal(got)
+	}
+	if got := locationLabel(want[1]); got != "2楼 201 · 跌倒 L4P" {
+		t.Fatal(got)
+	}
+	if !matchesLocation(want[0], "X1", "2楼", "201") ||
+		matchesLocation(want[0], "L4P", "2楼", "201") ||
+		matchesLocation(want[0], "X1", "3楼", "201") ||
+		matchesLocation(want[0], "X1", "2楼", "202") ||
+		matchesLocation("other", "", "", "201") ||
+		!matchesLocation("other", "", "", "") {
+		t.Fatal("location filters differ from baseline")
+	}
+}
+
+func TestBatchSummary(t *testing.T) {
+	results := []devices.Result{{OK: true, Attempts: 2}, {OK: false, Attempts: 2}}
+	if got := batchSummary(results, 3); got != "成功 1 台，失败 1 台，未匹配 3 台" {
+		t.Fatal(got)
+	}
+}

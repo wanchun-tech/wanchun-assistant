@@ -205,6 +205,7 @@ func (w *workbook) verifyExport(name string, data []byte) error {
 	}
 	for index, before := range w.slots {
 		before.changed = false
+		before.originalCode = before.code
 		if reread.slots[index] != before {
 			return fmt.Errorf("第 %d 行重读结果不一致", before.row)
 		}

@@ -42,6 +42,11 @@ internal class ProvisionStore(private val context: Context) {
         }
     }
 
+    fun clearHistory() {
+        // Persist an empty list so old SharedPreferences cannot repopulate cleared history.
+        write("history.json", "[]")
+    }
+
     fun addRecord(record: JSONObject) {
         val previous = history()
         val updated = JSONArray().put(record)

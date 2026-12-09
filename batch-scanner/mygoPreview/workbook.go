@@ -157,10 +157,10 @@ func openZIP(data []byte) (*zip.Reader, map[string]*zip.File, error) {
 }
 
 type slot struct {
-	row, column int
-	room, bed   string
-	code        string
-	changed     bool
+	row, column        int
+	room, bed          string
+	code, originalCode string
+	changed            bool
 }
 
 type workbook struct {
@@ -347,7 +347,7 @@ func readSlots(data *element, shared []string) []slot {
 		if room == "" || (bedColumn > 0 && bed == "") || (bedColumn == 0 && roomCell == "") {
 			continue
 		}
-		slots = append(slots, slot{row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn]})
+		slots = append(slots, slot{row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn], originalCode: cells[codeColumn]})
 	}
 	return slots
 }

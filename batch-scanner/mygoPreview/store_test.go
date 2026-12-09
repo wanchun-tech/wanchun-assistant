@@ -73,6 +73,9 @@ func TestCreateAndPersistMultipleTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if w.sheet != "设备登记" {
+		t.Fatalf("sheet: %q", w.sheet)
+	}
 	if len(w.slots) != 4 || w.slots[2].room != "05" || w.slots[2].bed != "01床" {
 		t.Fatalf("generated registration slots: %+v", w.slots)
 	}
@@ -101,5 +104,35 @@ func TestCreateAndPersistMultipleTables(t *testing.T) {
 		if w.slots[0].code != expected {
 			t.Fatalf("table %d: got %q, want %q", i, w.slots[0].code, expected)
 		}
+	}
+}
+
+func TestBrokenIndexRecovery(t *testing.T) {
+	for _, contents := range []string{"{", "[{}]", "[{\"id\":\"dup\"},{\"id\":\"dup\"}]"} {
+		t.Run(contents, func(t *testing.T) {
+			root := tableStore(t.TempDir())
+			path := filepath.Join(string(root), "index.json")
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tables, err := root.load()
+			if err != nil || len(tables) != 0 {
+				t.Fatalf("recovery = %v, %v", tables, err)
+			}
+			got, err := os.ReadFile(path + ".broken")
+			if err != nil || string(got) != contents {
+				t.Fatalf("backup = %q, %v", got, err)
+			}
+			w, err := makeWorkbook("recovered.xlsx", []string{"01"}, []string{"01床"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := root.add(tables, w); err != nil {
+				t.Fatal(err)
+			}
+			if loaded, err := root.load(); err != nil || len(loaded) != 1 {
+				t.Fatalf("relaunch = %v, %v", loaded, err)
+			}
+		})
 	}
 }

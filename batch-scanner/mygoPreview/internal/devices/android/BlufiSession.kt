@@ -21,16 +21,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
-/** 单台设备的配网结果。 */
-data class ProvisionOutcome(val success: Boolean, val message: String) {
-    companion object {
-        fun ok(message: String = "已联网") = ProvisionOutcome(true, message)
-        fun fail(message: String) = ProvisionOutcome(false, message)
-    }
-
-    val text: String get() = if (success) "成功：$message" else "失败：$message"
-}
-
 /**
  * 单台设备的 BluFi 配网会话（ESP-Blufi / 希卡立 X1、L4P）。
  *
@@ -55,7 +45,7 @@ class BlufiSession(
     private var connectionFailure: IllegalStateException? = null
 
     /** 按子类型分开攒分片，避免把别的帧拼进公钥。 */
-    private val reassembly = mutableMapOf<Int, MutableList<Byte>>()
+    private val reassembly = BlufiReports()
 
     private var connected: CompletableDeferred<Unit>? = null
     private var servicesReady: CompletableDeferred<Unit>? = null
@@ -250,14 +240,11 @@ class BlufiSession(
     private suspend fun enableNotify(): Boolean {
         val characteristic = notifyCharacteristic ?: return false
         val gatt = gatt ?: return false
-        for (attempt in 1..4) {
+        return retryNotification(::delay) { attempt ->
             connectionFailure?.let { throw it }
-            if (!gatt.setCharacteristicNotification(characteristic, true)) {
-                delay(250L * attempt)
-                continue
-            }
+            if (!gatt.setCharacteristicNotification(characteristic, true)) return@retryNotification false
             val descriptor = characteristic.getDescriptor(CCCD_UUID)
-                ?: return true // 没有 CCCD 说明该特征本身就是通知式，直接算成功
+                ?: return@retryNotification true // 没有 CCCD 说明该特征本身就是通知式，直接算成功
             val done = CompletableDeferred<Int>()
             notifyReady = done
             val value = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
@@ -273,14 +260,11 @@ class BlufiSession(
                 @Suppress("DEPRECATION")
                 gatt.writeDescriptor(descriptor)
             }
-            if (started) {
-                val status = withTimeoutOrNull(3_000) { done.await() } ?: -1
-                if (status == BluetoothGatt.GATT_SUCCESS) return true
-            }
-            onLog("蓝牙通道还占着（第 $attempt 次），等一下重来…")
-            delay(250L * attempt)
+            val success = started && withTimeoutOrNull(3_000) { done.await() } == BluetoothGatt.GATT_SUCCESS
+            notifyReady = null
+            if (!success) onLog("蓝牙通道还占着（第 $attempt 次），等一下重来…")
+            success
         }
-        return false
     }
 
     private fun pickCharacteristics(gatt: BluetoothGatt): Boolean {
@@ -303,28 +287,9 @@ class BlufiSession(
     }
 
     private fun onRawValue(raw: ByteArray) {
-        val frame = parseFrame(raw, sessionKey) ?: return
-        val buffer = reassembly.getOrPut(frame.subType) { mutableListOf() }
-        if (frame.fragmented) {
-            // 设备的分片帧每片载荷前 2 字节都是内容长度，逐片都要剥
-            if (frame.payload.size > 2) {
-                frame.payload.copyOfRange(2, frame.payload.size).forEach { buffer.add(it) }
-            }
-            return
-        }
-        if (buffer.isEmpty()) {
-            dispatch(frame.type, frame.subType, frame.payload)
-            return
-        }
-        frame.payload.forEach { buffer.add(it) }
-        val data = buffer.toByteArray()
-        buffer.clear()
-        dispatch(frame.type, frame.subType, data)
-    }
-
-    private fun dispatch(type: Int, subType: Int, payload: ByteArray) {
-        when (subType) {
-            Blufi.SUBTYPE_NEG -> {
+        when (val report = reassembly.accept(raw, sessionKey)) {
+            is BlufiReport.Negotiated -> {
+                val payload = report.payload
                 val key = normalizeDevicePub(payload)
                 onLog("协商应答 ${payload.size} 字节 → 取 ${key.size} 字节")
                 if (payload.size != 128 && payload.size != 130) {
@@ -332,39 +297,9 @@ class BlufiSession(
                 }
                 negotiated?.complete(payload)
             }
-
-            Blufi.SUBTYPE_WIFI_STATUS -> {
-                val outcome = if (payload.size == 3) {
-                    ProvisionOutcome.fail("设备连不上这个 WiFi（密码或频段不对）")
-                } else {
-                    ProvisionOutcome.ok()
-                }
-                wifiResult?.complete(outcome)
-            }
-
-            Blufi.SUBTYPE_ERROR_REPORT -> {
-                val code = if (payload.isEmpty()) -1 else payload[0].toInt() and 0xff
-                wifiResult?.complete(
-                    ProvisionOutcome.fail("设备报告异常：${errorName(code)}（码 $code，${payload.size} 字节）"),
-                )
-            }
+            is BlufiReport.Wifi -> wifiResult?.complete(report.outcome)
+            null -> Unit
         }
-    }
-
-    private fun errorName(code: Int): String = when (code) {
-        0x00 -> "序号错位 sequence error"
-        0x01 -> "数据校验不过 checksum error（多半是会话密钥算错了）"
-        0x02 -> "解密失败 decrypt error"
-        0x03 -> "加密失败 encrypt error"
-        0x04 -> "初始化加密失败 init security error"
-        0x05 -> "DH 内存分配失败"
-        0x06 -> "DH 参数错"
-        0x07 -> "读参数失败"
-        0x08 -> "生成公钥失败"
-        0x09 -> "数据格式不对 data format error"
-        0x0a -> "MD5 计算失败"
-        0x0b -> "WiFi 扫描失败"
-        else -> "未知错误码"
     }
 
     private fun friendly(error: Throwable): String {

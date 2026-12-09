@@ -39,13 +39,29 @@ type savedTable struct {
 type tableStore string
 
 func (root tableStore) load() ([]savedTable, error) {
-	data, err := os.ReadFile(filepath.Join(string(root), "index.json"))
+	path := filepath.Join(string(root), "index.json")
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	tables, err := parseIndex(data)
+	if err == nil {
+		return tables, nil
+	}
+	backup := path + ".broken"
+	if _, statErr := os.Lstat(backup); !errors.Is(statErr, os.ErrNotExist) {
+		backup += "." + fmt.Sprint(time.Now().UnixNano())
+	}
+	if moveErr := os.Rename(path, backup); moveErr != nil {
+		return nil, fmt.Errorf("备份损坏的表格索引失败：%w", errors.Join(err, moveErr))
+	}
+	return nil, nil
+}
+
+func parseIndex(data []byte) ([]savedTable, error) {
 	var tables []savedTable
 	if err := json.Unmarshal(data, &tables); err != nil {
 		return nil, fmt.Errorf("读取表格索引失败：%w", err)
