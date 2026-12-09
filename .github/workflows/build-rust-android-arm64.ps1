@@ -96,8 +96,22 @@ foreach ($path in @($env:CC_aarch64_linux_android, $env:CXX_aarch64_linux_androi
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "缺少构建工具或 SDK 文件：$path" }
 }
 
-$jdkVersion = (& $java -version 2>&1 | Out-String).Trim()
-if ($jdkVersion -notmatch 'Temurin-21\.0\.11\+10\b') { throw "JDK 实际版本不匹配：$jdkVersion" }
+# Java 将属性和版本写入 stderr，pwsh 仍按原生命令的退出码处理失败。
+$jdkOutput = (& $java -XshowSettings:properties -version 2>&1 | Out-String).Trim()
+$expectedJdkProperties = [ordered]@{
+    'java.vendor' = 'Eclipse Adoptium'
+    'os.arch' = 'amd64'
+    'java.runtime.version' = '21.0.11+10-LTS'
+    'java.vm.name' = 'OpenJDK 64-Bit Server VM'
+}
+foreach ($property in $expectedJdkProperties.Keys) {
+    $expected = [regex]::Escape("$property = $($expectedJdkProperties[$property])")
+    if ($jdkOutput -cnotmatch ('(?m)^[ \t]*{0}\r?$' -f $expected)) {
+        throw "JDK 属性不匹配：$property 应为 $($expectedJdkProperties[$property])"
+    }
+}
+$jdkVersion = ([regex]::Matches($jdkOutput, '(?m)^(?:openjdk version |OpenJDK ).*') |
+    ForEach-Object { $_.Value.TrimEnd() }) -join "`n"
 $clangVersion = (& $env:CC_aarch64_linux_android --version | Out-String).Trim()
 $bindgenClangVersion = (& (Join-Path $llvmHost 'clang.exe') --version | Out-String).Trim()
 rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target aarch64-linux-android
