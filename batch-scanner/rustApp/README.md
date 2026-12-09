@@ -53,6 +53,6 @@ curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm h
 ```
 ## 安卓更新附件
 
-发下一版时递增 `nsh.json` 的 `build`，并更新 `version`。打包脚本在最终签名的 APK 旁生成同名的 `.apk.json`，记录版本名、安卓版本号和 SHA-256。
+正式 `com.piliang.batch` 的 `arm64-v8a` 包通过 Gitee 匿名清单检查更新，应用内下载并验证后交由安卓系统确认安装。打包脚本在最终签名的 APK 旁生成同名的 `.apk.json`，记录版本名、构建号、字节数和 SHA-256。
 
-每种架构的 APK 和对应元数据必须原名上传到同一个 GitHub 发行版本。正式版使用 `com.piliang.batch`，附件放在正式发布中。预览版使用 `com.piliang.batch.preview`，文件名带 `-preview`，附件放在标记为预发布的版本中。两个通道各自按安卓版本号递增发布，升级包继续使用对应已安装版本的签名。
+下一次统一候选的构建号须高于 14，也须高于目标设备已安装正式包的构建号。正式发行获批后再更新 `nsh.json` 的 `version` 和 `build`。清单契约、签名要求和人工验收项见[安卓更新接入方案](安卓更新接入方案.md)。

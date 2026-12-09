@@ -207,11 +207,12 @@ pub async fn share_xlsx(path: std::path::PathBuf) -> Result<(), nsh_core::share:
 fn host_class<'local>(
     env: &mut jni::JNIEnv<'local>,
     context: &jni::objects::JObject<'_>,
+    class_name: &str,
 ) -> jni::errors::Result<jni::objects::JClass<'local>> {
     let loader = env
         .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
         .l()?;
-    let name = env.new_string("com.piliang.batch.rusthost.ExportDocument")?;
+    let name = env.new_string(class_name)?;
     Ok(env
         .call_method(
             loader,
@@ -224,7 +225,7 @@ fn host_class<'local>(
 }
 
 #[cfg(target_os = "android")]
-pub async fn app_update(install: bool) -> Result<String, String> {
+pub async fn app_update(open: bool) -> Result<String, String> {
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<String, String> {
@@ -236,14 +237,14 @@ pub async fn app_update(install: bool) -> Result<String, String> {
                 use jni::errors::Error;
 
                 let context = current_application(env).ok_or(Error::NullPtr("Application"))?;
-                let class = host_class(env, &context)?;
+                let class = host_class(env, &context, "com.piliang.batch.rusthost.AndroidUpdate")?;
                 let value = env.call_static_method(
                     class,
                     "update",
                     "(Landroid/content/Context;Z)Ljava/lang/String;",
                     &[
                         (&context).into(),
-                        jni::objects::JValue::Bool(u8::from(install)),
+                        jni::objects::JValue::Bool(u8::from(open)),
                     ],
                 )?;
                 let value = jni::objects::JString::from(value.l()?);
@@ -254,7 +255,7 @@ pub async fn app_update(install: bool) -> Result<String, String> {
                     let cause = env.exception_occurred();
                     let _ = env.exception_clear();
                     if let Ok(cause) = cause {
-                        if let Ok(message) = call_string(&mut env, cause.as_ref(), "toString") {
+                        if let Ok(message) = call_string(&mut env, cause.as_ref(), "getMessage") {
                             return message;
                         }
                     }
@@ -265,6 +266,27 @@ pub async fn app_update(install: bool) -> Result<String, String> {
         let _ = send.send(result);
     });
     receive.await.map_err(|_| "安卓更新任务已结束".to_owned())?
+}
+
+#[cfg(target_os = "android")]
+pub fn update_download_progress(cancel: bool) -> Option<i32> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env.with_local_frame(16, |env| {
+        let context = current_application(env).ok_or(jni::errors::Error::NullPtr("Application"))?;
+        let class = host_class(env, &context, "com.piliang.batch.rusthost.AndroidUpdate")?;
+        env.call_static_method(
+            class,
+            "downloadProgress",
+            "(Z)I",
+            &[jni::objects::JValue::Bool(u8::from(cancel))],
+        )?
+        .i()
+    });
+    if matches!(result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.ok()
 }
 
 #[cfg(target_os = "android")]
@@ -290,7 +312,7 @@ pub async fn save_xlsx(path: std::path::PathBuf) -> Result<bool, String> {
         let mut env = vm.attach_current_thread()?;
         let result = env.with_local_frame(16, |env| {
             let activity = current_activity(env).ok_or(Error::NullPtr("Activity"))?;
-            let class = host_class(env, &activity)?;
+            let class = host_class(env, &activity, "com.piliang.batch.rusthost.ExportDocument")?;
             env.register_native_methods(
                 &class,
                 &[NativeMethod {
@@ -377,6 +399,92 @@ pub fn camera_permission_granted() -> Option<bool> {
 
 #[cfg(not(target_os = "android"))]
 pub fn permission_granted(_permission: &str) -> Option<bool> {
+    None
+}
+
+/// 屏幕当前的旋转角度（0/90/180/270）：相机预览要按它和传感器方向算正向旋转。
+/// 拿不到（JNI 异常、没有 Activity）时返回 `None`，调用方按 0 处理。
+///
+/// 版本分支（`Build.VERSION.SDK_INT`）：
+/// * API 30+ 走 `Activity#getDisplay()`；它从 API 30 才开始有（多屏/折叠机上给的是
+///   「Activity 所在的那块屏」），所以 30+ 上仍用它；
+/// * API 26–29 走 `WindowManager#getDefaultDisplay()`（`Activity.getSystemService("window")`）：
+///   这个方法从 API 1 就有、不需要任何权限，返回的也是默认屏；它从 API 30 起才被标 deprecated，
+///   所以只在旧版本用，不靠它接新版本。
+/// * `SDK_INT` 读不到时按旧版本走：`getDefaultDisplay()` 在所有版本都能用，
+///   比反过来拿一个 API 30 才有的方法安全（现在就是这样静默失败的）。
+#[cfg(target_os = "android")]
+pub fn display_rotation_degrees() -> Option<u32> {
+    let vm = created_vms()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = current_activity(&mut env)?;
+    let rotation = match display_rotation(&mut env, &activity) {
+        Ok(rotation) => rotation,
+        Err(_) => {
+            // 调失败会在这条已 attach 的线程上留下 pending exception，
+            // 不清掉的话后面每 15 帧一次的 JNI 调用都会跟着失败。
+            clear_pending_exception(&env);
+            return None;
+        }
+    };
+    Some(rotation.rem_euclid(4) as u32 * 90)
+}
+
+/// `Display.getRotation()` 的原始值 0..3（顺时针），按 Android 版本选不同的取 Display 方式。
+#[cfg(target_os = "android")]
+fn display_rotation(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<i32> {
+    let display = if android_api_level(env).is_some_and(|level| level >= 30) {
+        env.call_method(activity, "getDisplay", "()Landroid/view/Display;", &[])?
+            .l()?
+    } else {
+        let service = env.new_string("window")?;
+        let manager = env
+            .call_method(
+                activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[(&service).into()],
+            )?
+            .l()?;
+        if manager.is_null() {
+            return Err(jni::errors::Error::NullPtr("WindowManager"));
+        }
+        env.call_method(&manager, "getDefaultDisplay", "()Landroid/view/Display;", &[])?
+            .l()?
+    };
+    if display.is_null() {
+        return Err(jni::errors::Error::NullPtr("Display"));
+    }
+    env.call_method(&display, "getRotation", "()I", &[])?
+        .i()
+}
+
+/// `android.os.Build.VERSION.SDK_INT`（JNI 里没有编译期常量），读不到返回 `None`。
+#[cfg(target_os = "android")]
+fn android_api_level(env: &mut jni::JNIEnv<'_>) -> Option<i32> {
+    match env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I") {
+        Ok(value) => value.i().ok(),
+        Err(_) => {
+            // 类/字段找不到会留下 pending exception，先清掉再用旧版本路径。
+            clear_pending_exception(env);
+            None
+        }
+    }
+}
+
+/// 清掉 pending exception：JNI 调用失败后不清，同一线程后续调用会继续报异常。
+#[cfg(target_os = "android")]
+fn clear_pending_exception(env: &jni::JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn display_rotation_degrees() -> Option<u32> {
     None
 }
 
