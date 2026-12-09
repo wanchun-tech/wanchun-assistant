@@ -6,11 +6,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
 import android.os.Build
 import android.text.InputType
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -29,6 +33,7 @@ class WanchunPreviewDevices : MyGoPlugin {
         var job: Job? = null
         var dialog: AlertDialog? = null
         var lifecycle: LifecycleEventObserver? = null
+        var locationRequest: ActivityResultLauncher<Array<String>>? = null
     }
 
     private var active: Operation? = null
@@ -74,7 +79,11 @@ class WanchunPreviewDevices : MyGoPlugin {
         }
         operation.lifecycle = observer
         (activity as? LifecycleOwner)?.lifecycle?.addObserver(observer)
-        if (method == "scan") discovered = emptySet()
+        if (method == "scan") {
+            discovered = emptySet()
+            requestScanPermissions(operation)
+            return
+        }
 
         val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -88,18 +97,71 @@ class WanchunPreviewDevices : MyGoPlugin {
                     fail(operation, "PermissionDenied", "请在系统设置中允许发现附近设备所需的权限")
                     return@requestPermissions
                 }
-                if (method == "scan") {
-                    run(operation) { scan(operation) }
-                } else {
-                    try {
-                        prompt(operation, args)
-                    } catch (_: RuntimeException) {
-                        fail(operation, "Unavailable", "无法打开配网确认")
-                    }
+                try {
+                    prompt(operation, args)
+                } catch (_: RuntimeException) {
+                    fail(operation, "Unavailable", "无法打开配网确认")
                 }
             }
         } catch (_: IllegalStateException) {
             fail(operation, "Unavailable", "无法申请设备发现权限")
+        }
+    }
+
+    private fun requestScanPermissions(operation: Operation) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            requestScanLocation(operation)
+            return
+        }
+        try {
+            PluginHost.requestPermissions(
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+            ) { granted ->
+                if (active !== operation) return@requestPermissions
+                if (granted) {
+                    requestScanLocation(operation)
+                } else {
+                    fail(operation, "NearbyDenied", "未允许附近设备权限，请在系统设置中允许后重新扫描")
+                }
+            }
+        } catch (_: RuntimeException) {
+            fail(operation, "Unavailable", "无法申请附近设备权限")
+        }
+    }
+
+    private fun requestScanLocation(operation: Operation) {
+        val activity = operation.activity as? ComponentActivity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            fail(operation, "NoActivity", "设备页面不可用")
+            return
+        }
+        val fine = Manifest.permission.ACCESS_FINE_LOCATION
+        val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
+        if (activity.checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED) {
+            run(operation) { scan(operation) }
+            return
+        }
+        try {
+            // 宿主的权限帮助函数会滤掉已授予的大致定位。申请升级时仍须把两项一起交给系统。
+            val launcher = activity.activityResultRegistry.register(
+                "wanchun-preview-scan-location-${operation.id}",
+                ActivityResultContracts.RequestMultiplePermissions(),
+            ) {
+                if (active !== operation) return@register
+                operation.locationRequest?.unregister()
+                operation.locationRequest = null
+                when {
+                    activity.checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED ->
+                        run(operation) { scan(operation) }
+                    activity.checkSelfPermission(coarse) == PackageManager.PERMISSION_GRANTED ->
+                        fail(operation, "ApproximateOnly", "当前仅允许大致定位。请在系统设置中启用精确定位后重新扫描")
+                    else -> fail(operation, "LocationDenied", "未允许定位权限，请在系统设置中允许使用期间的精确定位后重新扫描")
+                }
+            }
+            operation.locationRequest = launcher
+            launcher.launch(arrayOf(fine, coarse))
+        } catch (_: RuntimeException) {
+            fail(operation, "Unavailable", "无法申请扫描所需的定位权限")
         }
     }
 
@@ -228,6 +290,8 @@ class WanchunPreviewDevices : MyGoPlugin {
     private fun release(operation: Operation): Boolean {
         if (active !== operation) return false
         active = null
+        operation.locationRequest?.unregister()
+        operation.locationRequest = null
         operation.lifecycle?.let { (operation.activity as? LifecycleOwner)?.lifecycle?.removeObserver(it) }
         operation.dialog?.dismiss()
         return true

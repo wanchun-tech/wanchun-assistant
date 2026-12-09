@@ -130,6 +130,7 @@ func deviceTools(codes func() []string, leave func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Button("返回入库").OnClick(leave)
 		ui.Text("设备发现与 Wi-Fi 配网").Style(s.FontSize(24), s.FontWeight(s.Bold))
+		ui.Text("安卓扫描需要使用期间的精确定位权限。应用只扫描附近蓝牙设备，不读取或上传位置。")
 		ui.Button("扫描附近设备").Disabled(busy).OnClick(scan)
 		ui.Button("取消当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
 		ui.Text(status)
