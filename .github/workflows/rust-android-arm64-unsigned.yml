@@ -1,0 +1,73 @@
+name: 万椿 Rust 安卓 ARM64 未签名候选
+
+# 默认分支登记此工作流、冻结候选可从远端按 SHA 检出后，才从下方指定分支手动运行。
+# 触发前核对该分支当前提交与已批准的工作流冻结 SHA 一致，运行后再核对工件中的 workflowSha。
+# github.workflow_sha 记录实际运行来源，审核结果以已批准的冻结 SHA 为准。
+# 此工作流仅输出未签名中间工件，供独立受控流程签名。
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wanchun-rust-android-arm64-unsigned
+  cancel-in-progress: false
+
+jobs:
+  unsigned-apk:
+    if: github.repository == 'wanchun-tech/wanchun-assistant' && github.ref == 'refs/heads/Happier-X/rust-arm64-workflow'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CANDIDATE_SHA: f0fe603627f4028c0c8b599781e62492499973bf
+      NSH_SHA: 0c29b5e3351128f489fe53bfb167160801707191
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+      CARGO_NET_RETRY: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 检出运行所用的工作流提交
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-source
+          persist-credentials: false
+      - name: 独立检出冻结候选
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate-source
+          persist-credentials: false
+      - name: 校验提交绑定和候选版本
+        run: |
+          $workflow = git -C workflow-source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $workflow -cne $env:GITHUB_WORKFLOW_SHA) { throw "工作流提交不匹配" }
+          $candidate = git -C candidate-source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -cne $env:CANDIDATE_SHA) { throw "候选提交不匹配" }
+          $config = Get-Content candidate-source/batch-scanner/rustApp/nsh.json -Raw | ConvertFrom-Json
+          if ($config.version -cne '0.7.6' -or $config.build -ne 15) { throw "候选版本不匹配" }
+      - name: 固定 Temurin JDK
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21.0.11+10'
+          architecture: x64
+      - name: 检出固定 NSH 源码
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: longbridge/nsh
+          ref: ${{ env.NSH_SHA }}
+          path: nsh-source
+          persist-credentials: false
+      - name: 准备工具链、检查 Android 类型并生成未签名包
+        run: ./workflow-source/.github/workflows/build-rust-android-arm64.ps1
+      - name: 保存未签名 APK 和来源记录
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: wanchun-rust-0.7.6-15-arm64-unsigned
+          path: |
+            ${{ runner.temp }}/wanchun-arm64/output/wanchun-assistant-rust-arm64-v8a-unsigned.apk
+            ${{ runner.temp }}/wanchun-arm64/output/provenance.json
+          if-no-files-found: error
+          retention-days: 7
