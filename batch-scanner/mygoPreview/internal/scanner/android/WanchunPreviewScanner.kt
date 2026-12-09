@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.provider.MediaStore
+import android.content.ActivityNotFoundException
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.google.zxing.RGBLuminanceSource
@@ -71,7 +74,7 @@ class WanchunPreviewScanner : MyGoPlugin {
         }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
         try {
-            PluginHost.startForResult(intent) { code, data ->
+            val selected: (Int, Intent?) -> Unit = { code, data ->
                 val uri = data?.data
                 if (code != Activity.RESULT_OK || uri == null) {
                     reply.success(null)
@@ -90,6 +93,15 @@ class WanchunPreviewScanner : MyGoPlugin {
                     }.start()
                 }
             }
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    PluginHost.startForResult(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), selected)
+                    return
+                } catch (_: ActivityNotFoundException) {
+                    // Android variants without a photo picker use DocumentsUI.
+                }
+            }
+            PluginHost.startForResult(intent, selected)
         } catch (_: RuntimeException) {
             reply.failure(PluginFailure("StartFailed", "无法打开图片选择器"))
         }

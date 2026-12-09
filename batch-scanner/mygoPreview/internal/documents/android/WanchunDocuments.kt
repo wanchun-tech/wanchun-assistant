@@ -1,7 +1,9 @@
 package dev.mygo
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
@@ -18,7 +20,7 @@ private const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsh
 
 class WanchunDocuments : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
-        if (method != "saveWorkbook") {
+        if (method != "saveWorkbook" && method != "pickSavedWorkbook") {
             reply.failure(PluginFailure("UnknownMethod", "未知的文稿操作"))
             return
         }
@@ -29,6 +31,14 @@ class WanchunDocuments : MyGoPlugin {
         }
         val resolver = activity.contentResolver
         val source = File(args.optString("path"))
+        if (method == "pickSavedWorkbook") {
+            if (Build.VERSION.SDK_INT < 29) {
+                reply.failure(PluginFailure("Unsupported", "此 Android 版本请使用「导入 Excel」"))
+            } else {
+                pickSavedWorkbook(activity, source, args.optLong("limit"), reply)
+            }
+            return
+        }
         val size = source.length()
         if (!source.isFile || size <= 0) {
             reply.failure(PluginFailure("NoWorkbook", "导出文件为空或不可读"))
@@ -90,6 +100,67 @@ class WanchunDocuments : MyGoPlugin {
             Log.w("WanchunDocuments", "Could not open document picker", error)
             reply.failure(PluginFailure("PickerUnavailable", "无法打开系统文件选择器"))
         }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun pickSavedWorkbook(activity: Activity, target: File, limit: Long, reply: PluginReply) {
+        val resolver = activity.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val id = MediaStore.Downloads._ID
+        val name = MediaStore.Downloads.DISPLAY_NAME
+        Thread {
+            val files = try {
+                val filter = "${MediaStore.Downloads.OWNER_PACKAGE_NAME}=? AND ${MediaStore.Downloads.MIME_TYPE}=?"
+                resolver.query(collection, arrayOf(id, name), filter, arrayOf(activity.packageName, XLSX), "$id DESC")
+                    ?.use { rows ->
+                        buildList {
+                            while (rows.moveToNext()) add(ContentUris.withAppendedId(collection, rows.getLong(0)) to rows.getString(1))
+                        }
+                    }.orEmpty()
+            } catch (error: Exception) {
+                Log.w("WanchunDocuments", "Could not list saved documents", error)
+                reply.failure(PluginFailure("ListFailed", "无法读取下载目录中的导出表格"))
+                return@Thread
+            }
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    reply.success(JSONObject())
+                } else if (files.isEmpty()) {
+                    reply.failure(PluginFailure("NoExports", "下载目录中没有本应用保存的 XLSX"))
+                } else {
+                    AlertDialog.Builder(activity)
+                        .setTitle("选择本应用保存的 XLSX")
+                        .setItems(files.map { it.second }.toTypedArray()) { _, index ->
+                            val (uri, fileName) = files[index]
+                            Thread {
+                                try {
+                                    val input = resolver.openInputStream(uri) ?: throw IOException("no Downloads stream")
+                                    input.use { stream ->
+                                        target.outputStream().buffered().use { output ->
+                                            val buffer = ByteArray(8192)
+                                            var total = 0L
+                                            while (true) {
+                                                val count = stream.read(buffer)
+                                                if (count < 0) break
+                                                total += count
+                                                if (total > limit) throw IOException("workbook too large")
+                                                output.write(buffer, 0, count)
+                                            }
+                                        }
+                                    }
+                                    reply.success(JSONObject().put("name", fileName))
+                                } catch (error: Exception) {
+                                    Log.w("WanchunDocuments", "Could not read saved document", error)
+                                    reply.failure(PluginFailure("ReadFailed", "无法读取导出表格，或表格超过大小限制"))
+                                }
+                            }.start()
+                        }
+                        .setNegativeButton("取消") { _, _ -> reply.success(JSONObject()) }
+                        .setOnCancelListener { reply.success(JSONObject()) }
+                        .show()
+                }
+            }
+        }.start()
     }
 
     private fun openDestination(resolver: ContentResolver, uri: Uri, flags: Int): ParcelFileDescriptor {

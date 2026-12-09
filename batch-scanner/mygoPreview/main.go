@@ -295,6 +295,9 @@ func inventoryView() {
 				ui.Button("导入 Excel").Disabled(storageUnavailable).OnClick(func() {
 					addTable("正在选择表格", pickWorkbook)
 				})
+				ui.Button("导入本应用保存的表格").Disabled(storageUnavailable).OnClick(func() {
+					addTable("正在读取下载目录中的导出表格", pickSavedWorkbook)
+				})
 				ui.Button("导入内置示例（调试）").Disabled(storageUnavailable).OnClick(func() {
 					addTable("正在导入示例", func() (*workbook, error) { return readWorkbook("demo.xlsx", demoWorkbook) })
 				})
@@ -384,7 +387,29 @@ func pickWorkbook() (*workbook, error) {
 		defer os.Remove(filepath.Dir(path))
 		defer os.Remove(path)
 	}
-	file, err := os.Open(paths[0])
+	return readPickedWorkbook(paths[0], filepath.Base(paths[0]))
+}
+
+func pickSavedWorkbook() (*workbook, error) {
+	cache, err := mygo.App.Path(mygo.PathCache)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(cache, "xlsx-read-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "download.xlsx")
+	name, err := documents.PickSavedWorkbook(context.Background(), path, fileLimit)
+	if err != nil || name == "" {
+		return nil, err
+	}
+	return readPickedWorkbook(path, name)
+}
+
+func readPickedWorkbook(path, name string) (*workbook, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
 	}
@@ -393,7 +418,6 @@ func pickWorkbook() (*workbook, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
 	}
-	name := filepath.Base(paths[0])
 	if !strings.EqualFold(filepath.Ext(name), ".xlsx") {
 		return nil, errors.New("请选择扩展名为 .xlsx 的文件")
 	}
