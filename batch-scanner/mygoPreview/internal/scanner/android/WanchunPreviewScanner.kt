@@ -26,7 +26,8 @@ import com.google.zxing.multi.qrcode.QRCodeMultiReader
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-private const val TEXT = "qrText"
+private const val EXTRA_TEXT = "qrText"
+private const val REPLY_TEXT = "text"
 private const val FAILURE = "scanFailure"
 
 class WanchunPreviewScanner : MyGoPlugin {
@@ -46,7 +47,7 @@ class WanchunPreviewScanner : MyGoPlugin {
                     val failure = data?.getStringExtra(FAILURE)
                     when {
                         failure != null -> reply.failure(PluginFailure("ScanFailed", failure))
-                        code == Activity.RESULT_OK -> reply.success(JSONObject().put(TEXT, data?.getStringExtra(TEXT)))
+                        code == Activity.RESULT_OK -> reply.success(JSONObject().put(REPLY_TEXT, data?.getStringExtra(EXTRA_TEXT)))
                         else -> reply.success(null)
                     }
                 }
@@ -99,7 +100,7 @@ class WanchunPreviewScanActivity : ComponentActivity() {
                         if (codes.isNotEmpty()) runOnUiThread {
                             if (!isFinishing && !isDestroyed) {
                                 if (codes.size == 1) {
-                                    setResult(RESULT_OK, Intent().putExtra(TEXT, codes.single()))
+                                    setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, codes.single()))
                                     finish()
                                 } else {
                                     status.text = "识别到多个二维码，请只保留一个"
