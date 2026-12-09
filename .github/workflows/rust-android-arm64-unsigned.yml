@@ -1,6 +1,9 @@
 name: 万椿 Rust 安卓 ARM64 未签名候选
 
-# GitHub 要求默认分支已登记此工作流。登记后在 Actions 页面选择下方固定的工作流分支手动运行。
+# 默认分支登记此工作流、冻结候选可从远端按 SHA 检出后，才从下方指定分支手动运行。
+# 触发前核对该分支当前提交与已批准的工作流冻结 SHA 一致，运行后再核对工件中的 workflowSha。
+# github.workflow_sha 记录实际运行来源，审核结果以已批准的冻结 SHA 为准。
+# 此工作流仅输出未签名中间工件，供独立受控流程签名。
 on: workflow_dispatch
 
 permissions:

@@ -1,4 +1,4 @@
-# 纯 Rust 版打包：nsh package -> apktool 补 Android 权限 -> zipalign(16KB) -> 重签(debug key) -> 校验。
+﻿# 纯 Rust 版打包：nsh package -> apktool 补 Android 权限 -> zipalign(16KB) -> 重签(debug key) -> 校验。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File batch-scanner/rustApp/tools/package.ps1 -Abi arm64-v8a
