@@ -1,0 +1,196 @@
+name: 万椿 MyGo 设备能力 ARM64 预览单次构建
+
+# 负责人已授权单次预览。独立复核后，由项目管理协调唯一推送和运行，
+# 才将已审查的本地提交推送到下方唯一触发分支，且须先确认远端该引用尚不存在。
+# 普通推送使用其他引用。预备引用可以容纳冻结源码，但在首次触发前应让
+# 工作流提交保持本地独有，避免目标分支创建时路径差集不含本文件。
+# GitHub 对新分支使用相对最早推送提交父节点的两点比较，差集可能包含更早的源码。
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
+on:
+  push:
+    branches:
+      - ci/wanchun-mygo-device-arm64-79-once
+    paths:
+      - .github/workflows/wanchun-mygo-device-arm64-79-once.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wanchun-mygo-device-arm64-79-once
+  cancel-in-progress: false
+
+jobs:
+  preview-apk:
+    if: >-
+      github.repository == 'wanchun-tech/wanchun-assistant' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/ci/wanchun-mygo-device-arm64-79-once' &&
+      github.event.created == true &&
+      github.event.deleted == false &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 2fef395f1f1069e2f6b85be66eee85deb00a807e
+      SOURCE_TREE: fbc4f6a0d02e080aee49af149806c87be87d5007
+      APP_DIR: batch-scanner/mygoPreview
+      WORKFLOW_FILE: .github/workflows/wanchun-mygo-device-arm64-79-once.yml
+      GO_VERSION: '1.27.3'
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: -mod=readonly
+      MYGO_VERSION: v1.0.0-beta.6
+      MYGO_REVISION: 5762a626949accfbaa42a811c9313c00acd76139
+      NDK_VERSION: '27.1.12297006'
+      BUILD_TOOLS: '36.0.0'
+    steps:
+      - name: 确认私有仓库和非默认分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY" |
+            jq -e --arg ref "$GITHUB_REF" \
+              '.visibility == "private" and ("refs/heads/" + .default_branch) != $ref' >/dev/null
+
+      - name: 检出 CI 提交
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: 核对工作流来源与冻结应用
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/$WORKFLOW_FILE@$GITHUB_REF"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $SOURCE_SHA"
+          test "$(git diff --name-status "$SOURCE_SHA" "$GITHUB_SHA")" = "$(printf 'A\t%s' "$WORKFLOW_FILE")"
+          test "$(git rev-parse "$SOURCE_SHA:$APP_DIR")" = "$SOURCE_TREE"
+          test "$(git rev-parse "HEAD:$APP_DIR")" = "$SOURCE_TREE"
+          git diff --exit-code HEAD -- "$APP_DIR"
+          jq -e '
+            .identifier == "com.piliang.batch.mygo.preview" and
+            .version == "0.1.0" and
+            .android.minSdk == 26 and
+            .android.abis == ["arm64-v8a"] and
+            (.android.keystore // "") == "" and
+            (.android.versionCode // 100) == 100
+          ' "$APP_DIR/mygo.json" >/dev/null
+          printf '冻结应用 %s\n应用子树 %s\n工作流提交 %s\n' "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_WORKFLOW_SHA"
+
+      - name: 设置固定 Go 版本
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: false
+          cache: false
+
+      - name: 设置 Temurin JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: 设置固定 Android 工具链
+        run: |
+          test "$(go env GOVERSION)" = "go$GO_VERSION"
+          java -XshowSettings:properties -version 2>&1 | grep -E 'java\.specification\.version = 25$'
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          grep -Fx "Pkg.Revision = $NDK_VERSION" "$ANDROID_HOME/ndk/$NDK_VERSION/source.properties"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: 验证模块校验和与固定版 MyGo CLI
+        working-directory: batch-scanner/mygoPreview
+        env:
+          GOBIN: ${{ runner.temp }}/wanchun-mygo-bin
+        run: |
+          grep -Fx "require github.com/egoist/mygo $MYGO_VERSION" go.mod
+          grep -Fx "github.com/egoist/mygo $MYGO_VERSION h1:bPAT+eV/+s/Zy2+d8np1XLfeag0oyuj26uWZaJQBYW4=" go.sum
+          go mod download
+          go mod verify
+          git diff --exit-code HEAD -- go.mod go.sum
+          curl --fail --silent --show-error --max-time 30 \
+            "https://proxy.golang.org/github.com/egoist/mygo/@v/$MYGO_VERSION.info" |
+            jq -e --arg version "$MYGO_VERSION" --arg revision "$MYGO_REVISION" \
+              '.Version == $version and .Origin.Hash == $revision' >/dev/null
+          go install "github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
+          go version -m "$GOBIN/mygo" | awk -v v="$MYGO_VERSION" '
+            $1 == "mod" && $2 == "github.com/egoist/mygo" && $3 == v &&
+            $4 == "h1:bPAT+eV/+s/Zy2+d8np1XLfeag0oyuj26uWZaJQBYW4=" { found = 1 }
+            END { exit !found }
+          '
+
+      - name: 构建安卓 ARM64 预览
+        working-directory: batch-scanner/mygoPreview
+        run: |
+          # 固定标签的 build -platform android/arm64 同时生成 APK 和 AAB。
+          "$RUNNER_TEMP/wanchun-mygo-bin/mygo" build -platform android/arm64 -o "$RUNNER_TEMP/wanchun-mygo-build"
+          git diff --exit-code HEAD -- go.mod go.sum
+
+      - name: 校验 APK 并生成来源记录
+        run: |
+          name=wanchun-mygo-preview-0.1.0.apk
+          apk="$RUNNER_TEMP/wanchun-mygo-build/android/$name"
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          badging="$("$tools/aapt" dump badging "$apk")"
+          grep -E "^package: name='com\.piliang\.batch\.mygo\.preview' versionCode='100' versionName='0\.1\.0'([[:space:]]|$)" <<< "$badging"
+          grep -Fx "sdkVersion:'26'" <<< "$badging"
+          grep -Fx "targetSdkVersion:'36'" <<< "$badging"
+          grep -Fx "native-code: 'arm64-v8a'" <<< "$badging"
+          for permission in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_SCAN BLUETOOTH_CONNECT; do
+            grep -F "'android.permission.$permission'" <<< "$badging"
+          done
+          if grep -Fq "'android.permission.ACCESS_BACKGROUND_LOCATION'" <<< "$badging"; then
+            echo "预览包不应申请后台定位权限" >&2
+            exit 1
+          fi
+          entries="$(unzip -Z1 "$apk")"
+          test "$(awk -F/ '$1 == "lib" && NF >= 3 && $NF ~ /\.so$/ {print $2}' <<< "$entries" | sort -u)" = arm64-v8a
+          grep -Fx 'lib/arm64-v8a/libmygoapp.so' <<< "$entries"
+          "$tools/apksigner" verify "$apk"
+          stage="$RUNNER_TEMP/wanchun-mygo-artifact"
+          mkdir "$stage"
+          cp "$apk" "$stage/$name"
+          (
+            cd "$stage"
+            sha256sum "$name" > "$name.sha256"
+            sha256sum --check "$name.sha256"
+            jq -n \
+              --arg repository "$GITHUB_REPOSITORY" \
+              --arg sourceSha "$SOURCE_SHA" \
+              --arg sourceTree "$SOURCE_TREE" \
+              --arg ciSha "$GITHUB_SHA" \
+              --arg workflowSha "$GITHUB_WORKFLOW_SHA" \
+              --arg workflowRef "$GITHUB_WORKFLOW_REF" \
+              --arg runId "$GITHUB_RUN_ID" \
+              --arg go "$GO_VERSION" \
+              --arg mygo "$MYGO_VERSION" \
+              --arg mygoRevision "$MYGO_REVISION" \
+              --arg ndk "$NDK_VERSION" \
+              --arg buildTools "$BUILD_TOOLS" \
+              --arg apk "$name" \
+              --arg sha256 "$(cut -d ' ' -f 1 "$name.sha256")" \
+              '{$repository, $sourceSha, $sourceTree, $ciSha, $workflowSha, $workflowRef, $runId,
+                $go, $mygo, $mygoRevision, $ndk, $buildTools, jdk: 25, sdk: 36, $apk, $sha256,
+                packageName: "com.piliang.batch.mygo.preview", abi: "arm64-v8a",
+                versionName: "0.1.0", versionCode: 100}' > provenance.json
+          )
+
+      - name: 保存短期私有预览工件
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: wanchun-mygo-preview-arm64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/wanchun-mygo-artifact/wanchun-mygo-preview-0.1.0.apk
+            ${{ runner.temp }}/wanchun-mygo-artifact/wanchun-mygo-preview-0.1.0.apk.sha256
+            ${{ runner.temp }}/wanchun-mygo-artifact/provenance.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
