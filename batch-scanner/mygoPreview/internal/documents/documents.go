@@ -18,7 +18,7 @@ func SaveWorkbook(ctx context.Context, path string, downloads bool) (string, err
 	return result.URI, err
 }
 
-func PickSavedWorkbook(ctx context.Context, path string, limit int) (string, error) {
+func PickWorkbook(ctx context.Context, path string, limit int, saved bool) (string, error) {
 	var result struct {
 		Name string `json:"name"`
 	}
@@ -26,6 +26,10 @@ func PickSavedWorkbook(ctx context.Context, path string, limit int) (string, err
 		Path  string `json:"path"`
 		Limit int    `json:"limit"`
 	}{Path: path, Limit: limit}
-	err := mygo.Native("wanchun_documents").Call(ctx, "pickSavedWorkbook", args, &result)
+	method := "pickWorkbook"
+	if saved {
+		method = "pickSavedWorkbook"
+	}
+	err := mygo.Native("wanchun_documents").Call(ctx, method, args, &result)
 	return result.Name, err
 }

@@ -178,38 +178,50 @@ class WanchunPreviewDevices : MyGoPlugin {
     }
 
     private fun requestScanLocation(operation: Operation) {
+        requestPreciseLocation(operation, "scan", { fineGranted, coarseGranted ->
+            when {
+                fineGranted -> run(operation) { scan(operation) }
+                coarseGranted -> fail(operation, "ApproximateOnly", "当前仅允许大致定位。请在系统设置中启用精确定位后重新扫描")
+                else -> fail(operation, "LocationDenied", "未允许定位权限，请在系统设置中允许使用期间的精确定位后重新扫描")
+            }
+        }, { fail(operation, "Unavailable", "无法申请扫描所需的定位权限") })
+    }
+
+    private fun requestPreciseLocation(
+        operation: Operation, purpose: String,
+        complete: (fineGranted: Boolean, coarseGranted: Boolean) -> Unit,
+        unavailable: () -> Unit,
+    ) {
+        if (operation.locationRequest != null) return
         val activity = operation.activity as? ComponentActivity
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
-            fail(operation, "NoActivity", "设备页面不可用")
+            unavailable()
             return
         }
         val fine = Manifest.permission.ACCESS_FINE_LOCATION
         val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
         if (activity.checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED) {
-            run(operation) { scan(operation) }
+            complete(true, true)
             return
         }
         try {
             // 宿主的权限帮助函数会滤掉已授予的大致定位。申请升级时仍须把两项一起交给系统。
             val launcher = activity.activityResultRegistry.register(
-                "wanchun-preview-scan-location-${operation.id}",
+                "wanchun-preview-$purpose-location-${operation.id}",
                 ActivityResultContracts.RequestMultiplePermissions(),
             ) {
                 if (active !== operation) return@register
                 operation.locationRequest?.unregister()
                 operation.locationRequest = null
-                when {
-                    activity.checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED ->
-                        run(operation) { scan(operation) }
-                    activity.checkSelfPermission(coarse) == PackageManager.PERMISSION_GRANTED ->
-                        fail(operation, "ApproximateOnly", "当前仅允许大致定位。请在系统设置中启用精确定位后重新扫描")
-                    else -> fail(operation, "LocationDenied", "未允许定位权限，请在系统设置中允许使用期间的精确定位后重新扫描")
-                }
+                complete(activity.checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED,
+                    activity.checkSelfPermission(coarse) == PackageManager.PERMISSION_GRANTED)
             }
             operation.locationRequest = launcher
             launcher.launch(arrayOf(fine, coarse))
         } catch (_: RuntimeException) {
-            fail(operation, "Unavailable", "无法申请扫描所需的定位权限")
+            operation.locationRequest?.unregister()
+            operation.locationRequest = null
+            unavailable()
         }
     }
 
@@ -268,13 +280,17 @@ class WanchunPreviewDevices : MyGoPlugin {
         }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val connected = currentSSID(activity)
-            if (connected == null) {
-                ssid.error = "无法读取当前 Wi-Fi，请检查定位权限或手动输入"
-            } else if (connected != ssid.text.toString()) {
-                ssid.setText(connected)
-                password.text.clear()
-            }
+            requestPreciseLocation(operation, "wifi", { fineGranted, _ ->
+                val connected = if (fineGranted) currentSSID(activity) else null
+                when {
+                    !fineGranted -> ssid.error = "读取 Wi-Fi 名称需要精确定位，也可手动输入"
+                    connected == null -> ssid.error = "无法读取当前 Wi-Fi，请确认 Wi-Fi 已连接且系统定位已开启，也可手动输入"
+                    connected != ssid.text.toString() -> {
+                        ssid.setText(connected)
+                        password.text.clear()
+                    }
+                }
+            }, { ssid.error = "无法申请定位权限，请手动输入 Wi-Fi 名称" })
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val network = ssid.text.toString()

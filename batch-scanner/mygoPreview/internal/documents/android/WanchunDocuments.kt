@@ -14,16 +14,18 @@ import android.os.Process
 import android.content.pm.PackageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 private const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 class WanchunDocuments : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
-        if (method != "saveWorkbook" && method != "pickSavedWorkbook") {
+        if (method !in setOf("saveWorkbook", "pickWorkbook", "pickSavedWorkbook")) {
             reply.failure(PluginFailure("UnknownMethod", "未知的文稿操作"))
             return
         }
@@ -34,6 +36,10 @@ class WanchunDocuments : MyGoPlugin {
         }
         val resolver = activity.contentResolver
         val source = File(args.optString("path"))
+        if (method == "pickWorkbook") {
+            pickWorkbook(resolver, source, args.optLong("limit"), reply)
+            return
+        }
         if (method == "pickSavedWorkbook") {
             if (Build.VERSION.SDK_INT < 29) {
                 reply.failure(PluginFailure("Unsupported", "此 Android 版本请使用「导入 Excel」"))
@@ -91,6 +97,7 @@ class WanchunDocuments : MyGoPlugin {
                                 if (input.copyTo(output) != size) throw IOException("copy length mismatch")
                             }
                         }
+                        verifySavedWorkbook(resolver, uri, source)
                         reply.success(JSONObject().put("uri", uri.toString()))
                     } catch (error: Exception) {
                         Log.w("WanchunDocuments", "Could not write selected document", error)
@@ -142,6 +149,7 @@ class WanchunDocuments : MyGoPlugin {
                                     if (input.copyTo(stream) != size) throw IOException("copy length mismatch")
                                 }
                             }
+                            verifySavedWorkbook(resolver, target, source)
                         } catch (error: Exception) {
                             runCatching { DocumentsContract.deleteDocument(resolver, target) }
                             throw error
@@ -157,6 +165,63 @@ class WanchunDocuments : MyGoPlugin {
             Log.w("WanchunDocuments", "Could not open folder picker", error)
             reply.failure(PluginFailure("PickerUnavailable", "无法打开系统文件选择器"))
         }
+    }
+
+    private fun pickWorkbook(resolver: ContentResolver, target: File, limit: Long, reply: PluginReply) {
+        // Some providers identify Excel files as ZIP or generic binary files.
+        // The selected display name and workbook contents are checked in Go.
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+        try {
+            PluginHost.startForResult(intent) { result, data ->
+                val uri = data?.data
+                if (result != Activity.RESULT_OK) {
+                    reply.success(JSONObject())
+                } else if (uri == null || uri.scheme != ContentResolver.SCHEME_CONTENT) {
+                    reply.failure(PluginFailure("NoWorkbook", "系统没有返回可读的表格"))
+                } else {
+                    readWorkbook(resolver, uri, target, limit, reply)
+                }
+            }
+        } catch (error: RuntimeException) {
+            Log.w("WanchunDocuments", "Could not open workbook picker", error)
+            reply.failure(PluginFailure("PickerUnavailable", "无法打开系统文件选择器"))
+        }
+    }
+
+    private fun readWorkbook(
+        resolver: ContentResolver, uri: Uri, target: File, limit: Long, reply: PluginReply,
+        displayName: String? = null,
+    ) {
+        Thread {
+            try {
+                val name = displayName ?: resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                if (name.isNullOrBlank() || !name.endsWith(".xlsx", ignoreCase = true)) {
+                    reply.failure(PluginFailure("InvalidWorkbook", "请选择扩展名为 .xlsx 的文件"))
+                    return@Thread
+                }
+                val input = resolver.openInputStream(uri) ?: throw IOException("no workbook stream")
+                input.use { stream ->
+                    target.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > limit) throw IOException("workbook too large")
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                reply.success(JSONObject().put("name", name))
+            } catch (error: Exception) {
+                Log.w("WanchunDocuments", "Could not read workbook", error)
+                reply.failure(PluginFailure("ReadFailed", "无法读取表格，或表格超过大小限制"))
+            }
+        }.start()
     }
 
     @androidx.annotation.RequiresApi(29)
@@ -189,28 +254,7 @@ class WanchunDocuments : MyGoPlugin {
                         .setTitle("选择本应用保存的 XLSX")
                         .setItems(files.map { it.second }.toTypedArray()) { _, index ->
                             val (uri, fileName) = files[index]
-                            Thread {
-                                try {
-                                    val input = resolver.openInputStream(uri) ?: throw IOException("no Downloads stream")
-                                    input.use { stream ->
-                                        target.outputStream().buffered().use { output ->
-                                            val buffer = ByteArray(8192)
-                                            var total = 0L
-                                            while (true) {
-                                                val count = stream.read(buffer)
-                                                if (count < 0) break
-                                                total += count
-                                                if (total > limit) throw IOException("workbook too large")
-                                                output.write(buffer, 0, count)
-                                            }
-                                        }
-                                    }
-                                    reply.success(JSONObject().put("name", fileName))
-                                } catch (error: Exception) {
-                                    Log.w("WanchunDocuments", "Could not read saved document", error)
-                                    reply.failure(PluginFailure("ReadFailed", "无法读取导出表格，或表格超过大小限制"))
-                                }
-                            }.start()
+                            readWorkbook(resolver, uri, target, limit, reply, fileName)
                         }
                         .setNegativeButton("取消") { _, _ -> reply.success(JSONObject()) }
                         .setOnCancelListener { reply.success(JSONObject()) }
@@ -237,6 +281,34 @@ class WanchunDocuments : MyGoPlugin {
         }
     }
 
+    private fun verifySavedWorkbook(resolver: ContentResolver, uri: Uri, source: File) {
+        val expectedSize = source.length()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(8192)
+        val expected = source.inputStream().use { input ->
+            var count = input.read(buffer)
+            while (count >= 0) {
+                digest.update(buffer, 0, count)
+                count = input.read(buffer)
+            }
+            digest.digest()
+        }
+        val stream = resolver.openInputStream(uri) ?: throw IOException("no verification stream")
+        stream.use { input ->
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > expectedSize) throw IOException("export size mismatch")
+                digest.update(buffer, 0, count)
+            }
+            if (total != expectedSize || !expected.contentEquals(digest.digest())) {
+                throw IOException("export contents mismatch")
+            }
+        }
+    }
+
     @androidx.annotation.RequiresApi(29)
     private fun saveToDownloads(resolver: ContentResolver, source: File, size: Long, reply: PluginReply) {
         val values = ContentValues().apply {
@@ -255,6 +327,7 @@ class WanchunDocuments : MyGoPlugin {
                         if (input.copyTo(output) != size) throw IOException("copy length mismatch")
                     }
                 }
+                verifySavedWorkbook(resolver, target, source)
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 if (resolver.update(target, values, null, null) != 1) throw IOException("could not publish Downloads item")
