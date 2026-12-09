@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"wanchun.local/mygo-preview/internal/devices"
+	"wanchun.local/mygo-preview/internal/documents"
 	"wanchun.local/mygo-preview/internal/scanner"
 )
 
@@ -446,5 +447,5 @@ func saveWorkbook(w *workbook, share bool) (string, error) {
 		keep = true
 		return name, nil
 	}
-	return mygo.Dialog.SaveCopy(path, name)
+	return documents.SaveWorkbook(context.Background(), path)
 }

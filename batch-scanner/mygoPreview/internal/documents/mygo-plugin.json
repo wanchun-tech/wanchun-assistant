@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "wanchun_documents",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WanchunDocuments"
+    }
+  }
+}
