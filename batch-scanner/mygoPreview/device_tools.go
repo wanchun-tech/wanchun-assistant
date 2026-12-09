@@ -275,16 +275,16 @@ func deviceTools(codes func() []string, leave func()) {
 		ui.Button("载入内置清单（266 台）").Disabled(busy).OnClick(func() { list.Set(strings.Join(parseCodes(builtInCatalog, ""), "\n")) })
 		ui.Button("载入当前表格的登记编码").Disabled(busy).OnClick(func() { list.Set(strings.Join(codes(), "\n")) })
 		ui.Button("清空清单").Disabled(busy).OnClick(func() { list.Set("") })
-		ui.Text("粘贴设备编码清单")
-		ui.TextArea(list).ReadOnly(busy).Lines(3, 6)
-		ui.TextInput(filter).Label("筛选编码").Disabled(busy)
+		listCaption := ui.Text("粘贴设备编码清单")
+		ui.TextArea(list).ReadOnly(busy).Lines(3, 6).LabelledBy(listCaption)
+		labeledInput("筛选编码", filter).Disabled(busy)
 		ui.Select(kind, []string{"全部类型", "X1", "L4P"})
 		ui.Select(floor, []string{"全部楼层", "2楼", "3楼", "3A楼", "5楼"})
-		ui.TextInput(room).Label("筛选房间").Disabled(busy)
+		labeledInput("筛选房间", room).Disabled(busy)
 		ui.Text(func() string {
 			return fmt.Sprintf("清单 %d 台，筛选后 %d 台", len(parseCodes(list.Get(), "")), len(filteredCodes()))
 		})
-		ui.TextInput(concurrency).Label("并发数（1–5）").Disabled(busy)
+		labeledInput("并发数（1–5）", concurrency).Disabled(busy)
 		ui.Checkbox(retry, "批量配网失败时重试一次").Disabled(busy)
 		ui.Button("按清单批量配网").Disabled(func() bool { return busy.Get() || len(found.Get()) == 0 }).
 			OnClick(func() {

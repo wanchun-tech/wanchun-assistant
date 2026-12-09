@@ -6,17 +6,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func labeledInput(label string, value *ui.Signal[string]) ui.Element {
+	caption := ui.Text(label)
+	return ui.TextInput(value).LabelledBy(caption)
+}
+
 func createTableForm(add func(string, func() (*workbook, error)), busy *ui.Signal[bool]) {
 	name := ui.NewSignal("")
 	rooms := ui.NewSignal("")
 	beds := ui.NewSignal("2")
 	hasBeds := ui.NewSignal(true)
 	preview := ui.NewSignal("")
-	ui.TextInput(name).Label("表名").Disabled(busy)
-	ui.TextInput(rooms).Label("房间数").Disabled(busy)
+	labeledInput("表名", name).Disabled(busy)
+	labeledInput("房间数", rooms).Disabled(busy)
 	roomRule := numberingFields("房号", "", busy)
 	ui.Checkbox(hasBeds, "包含床位").Disabled(busy)
-	ui.TextInput(beds).Label("每房床数").Disabled(func() bool { return busy.Get() || !hasBeds.Get() })
+	labeledInput("每房床数", beds).Disabled(func() bool { return busy.Get() || !hasBeds.Get() })
 	bedRule := numberingFields("床号", "床", busy)
 
 	labels := func() ([]string, []string, error) {
@@ -66,10 +71,10 @@ func numberingFields(label, ending string, busy *ui.Signal[bool]) func() numberi
 	width := ui.NewSignal("2")
 	suffix := ui.NewSignal(ending)
 	skip := ui.NewSignal(false)
-	ui.TextInput(prefix).Label(label + "前缀").Disabled(busy)
-	ui.TextInput(start).Label(label + "起始序号").Disabled(busy)
-	ui.TextInput(width).Label(label + "补零位数").Disabled(busy)
-	ui.TextInput(suffix).Label(label + "后缀").Disabled(busy)
+	labeledInput(label+"前缀", prefix).Disabled(busy)
+	labeledInput(label+"起始序号", start).Disabled(busy)
+	labeledInput(label+"补零位数", width).Disabled(busy)
+	labeledInput(label+"后缀", suffix).Disabled(busy)
 	ui.Checkbox(skip, label+"跳过含 4 的序号").Disabled(busy)
 	return func() numberingRule {
 		return numberingRule{prefix.Get(), start.Get(), width.Get(), suffix.Get(), skip.Get()}

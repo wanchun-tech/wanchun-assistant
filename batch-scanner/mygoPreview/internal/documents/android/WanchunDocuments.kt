@@ -10,6 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.content.pm.PackageManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
 import org.json.JSONObject
@@ -52,6 +55,10 @@ class WanchunDocuments : MyGoPlugin {
             }
             return
         }
+        if (Build.VERSION.SDK_INT >= 29) {
+            saveInFolder(activity, source, size, reply)
+            return
+        }
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(XLSX)
@@ -74,12 +81,7 @@ class WanchunDocuments : MyGoPlugin {
                     openDestination(resolver, uri, data?.flags ?: 0)
                 } catch (error: Exception) {
                     Log.w("WanchunDocuments", "Could not open selected document; flags=${data?.flags}", error)
-                    val message = if (Build.VERSION.SDK_INT >= 29 && error is SecurityException) {
-                        "系统未允许写入所选文件。可点「保存到下载」重试，所选位置可能留有空文件"
-                    } else {
-                        "无法写入所选位置，请重新选择保存位置"
-                    }
-                    reply.failure(PluginFailure("OpenFailed", message))
+                    reply.failure(PluginFailure("OpenFailed", "无法写入所选位置，请重新选择保存位置"))
                     return@startForResult
                 }
                 Thread {
@@ -98,6 +100,61 @@ class WanchunDocuments : MyGoPlugin {
             }
         } catch (error: RuntimeException) {
             Log.w("WanchunDocuments", "Could not open document picker", error)
+            reply.failure(PluginFailure("PickerUnavailable", "无法打开系统文件选择器"))
+        }
+    }
+
+    private fun saveInFolder(activity: Activity, source: File, size: Long, reply: PluginReply) {
+        val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or write or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents"))
+        val resolver = activity.contentResolver
+        try {
+            PluginHost.startForResult(intent) { result, data ->
+                if (result != Activity.RESULT_OK) {
+                    reply.success(JSONObject())
+                    return@startForResult
+                }
+                val tree = data?.data
+                if (tree == null || !DocumentsContract.isTreeUri(tree)) {
+                    reply.failure(PluginFailure("NoDestination", "系统没有返回可用的文件夹"))
+                    return@startForResult
+                }
+                if (tree.authority == "com.android.providers.downloads.documents") {
+                    reply.failure(PluginFailure("DownloadsLocation", "请选择应用内的「保存到下载」"))
+                    return@startForResult
+                }
+                if (activity.checkUriPermission(tree, Process.myPid(), Process.myUid(), write) != PackageManager.PERMISSION_GRANTED) {
+                    reply.failure(PluginFailure("OpenFailed", "系统没有授予所选文件夹的写入权限，请选择其他文件夹"))
+                    return@startForResult
+                }
+                Thread {
+                    try {
+                        val folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                        val target = DocumentsContract.createDocument(resolver, folder, XLSX, source.name)
+                            ?: throw IOException("could not create export document")
+                        try {
+                            val output = resolver.openOutputStream(target, "wt") ?: throw IOException("no document stream")
+                            output.use { stream ->
+                                source.inputStream().use { input ->
+                                    if (input.copyTo(stream) != size) throw IOException("copy length mismatch")
+                                }
+                            }
+                        } catch (error: Exception) {
+                            runCatching { DocumentsContract.deleteDocument(resolver, target) }
+                            throw error
+                        }
+                        reply.success(JSONObject().put("uri", target.toString()))
+                    } catch (error: Exception) {
+                        Log.w("WanchunDocuments", "Could not export to selected folder", error)
+                        reply.failure(PluginFailure("WriteFailed", "无法写入所选文件夹，请选择其他位置"))
+                    }
+                }.start()
+            }
+        } catch (error: RuntimeException) {
+            Log.w("WanchunDocuments", "Could not open folder picker", error)
             reply.failure(PluginFailure("PickerUnavailable", "无法打开系统文件选择器"))
         }
     }
@@ -208,7 +265,7 @@ class WanchunDocuments : MyGoPlugin {
             reply.success(JSONObject().put("uri", target.toString()))
         } catch (error: Exception) {
             Log.w("WanchunDocuments", "Could not save to Downloads", error)
-            reply.failure(PluginFailure("DownloadFailed", "无法保存到下载，请使用「导出 XLSX」选择其他位置"))
+            reply.failure(PluginFailure("DownloadFailed", "无法保存到下载，请选择其他保存位置"))
         }
     }
 }

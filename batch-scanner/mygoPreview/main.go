@@ -346,12 +346,12 @@ func inventoryView() {
 				ui.Button("撤销上一条").Disabled(func() bool {
 					return busy.Get() || selected.Get() < 0 || lastRegistration(tables.Get()[selected.Get()]) < 0
 				}).OnClick(undo)
-				ui.Button("导出 XLSX").Style(s.MinHeight(48)).Disabled(func() bool {
-					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(false, false) })
-				ui.Button("保存到下载").Disabled(func() bool {
+				ui.Button("保存到下载").Style(s.MinHeight(48)).Disabled(func() bool {
 					return busy.Get() || current.Get() == nil
 				}).OnClick(func() { doExport(false, true) })
+				ui.Button("导出 XLSX 到其他位置").Disabled(func() bool {
+					return busy.Get() || current.Get() == nil
+				}).OnClick(func() { doExport(false, false) })
 				ui.Button("分享 XLSX").Disabled(func() bool {
 					return busy.Get() || current.Get() == nil
 				}).OnClick(func() { doExport(true, false) })
