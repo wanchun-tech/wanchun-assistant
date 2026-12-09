@@ -28,6 +28,7 @@ batch-scanner/.gradle/
 batch-scanner/.kotlin/
 batch-scanner/build/
 batch-scanner/*/build/
+/batch-scanner/mygoPreview/.mygo/
 batch-scanner/local.properties
 *.iml
 .idea/
