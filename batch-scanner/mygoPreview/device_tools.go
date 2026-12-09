@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"wanchun.local/mygo-preview/internal/devices"
+)
+
+var operationSequence atomic.Uint64
+
+func deviceTools(codes func() []string, leave func()) {
+	view := ui.Current()
+	found := ui.NewSignal([]devices.Device(nil))
+	selected := ui.NewSignal("")
+	retry := ui.NewSignal(false)
+	busy := ui.NewSignal(false)
+	status := ui.NewSignal("请先扫描处于配网模式的附近设备")
+	var activeID string
+	var stopping, disposed bool
+
+	cancel := func() {
+		id := activeID
+		if id == "" || stopping {
+			return
+		}
+		stopping = true
+		status.Set("正在取消")
+		go func() {
+			ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			if err := devices.Cancel(ctx, id); err != nil {
+				view.Post(func() {
+					if !disposed && activeID == id {
+						stopping = false
+						status.Set("取消请求失败，请重试")
+					}
+				})
+			}
+		}()
+	}
+	ui.OnCleanup(func() {
+		cancel()
+		disposed = true
+	})
+
+	run := func(pending string, operation func(string) (func(), error)) {
+		if busy.Get() {
+			return
+		}
+		id := fmt.Sprint(operationSequence.Add(1))
+		activeID = id
+		stopping = false
+		busy.Set(true)
+		status.Set(pending)
+		go func() {
+			apply, err := operation(id)
+			view.Post(func() {
+				if disposed || activeID != id {
+					return
+				}
+				activeID = ""
+				busy.Set(false)
+				if err != nil {
+					if stopping {
+						status.Set("已停止设备操作")
+					} else {
+						status.Set(err.Error())
+					}
+					return
+				}
+				apply()
+			})
+		}()
+	}
+
+	scan := func() {
+		found.Set(nil)
+		selected.Set("")
+		run("正在扫描附近设备（约 10 秒）", func(id string) (func(), error) {
+			items, err := devices.Scan(context.Background(), id)
+			return func() {
+				found.Set(items)
+				if len(items) == 0 {
+					status.Set("未发现设备，请确认设备处于配网模式")
+					return
+				}
+				status.Set(fmt.Sprintf("发现 %d 台设备", len(items)))
+			}, err
+		})
+	}
+
+	provision := func(addresses []string, skipped int, retryOnce bool) {
+		if len(addresses) == 0 {
+			status.Set("没有可配网的设备，请先扫描并核对清单")
+			return
+		}
+		names := make(map[string]string, len(addresses))
+		for _, item := range found.Get() {
+			names[item.Address] = item.Name
+		}
+		run("等待配网确认或设备响应", func(id string) (func(), error) {
+			reports, err := devices.Provision(context.Background(), devices.ProvisionRequest{
+				ID: id, Addresses: addresses, RetryOnce: retryOnce,
+			})
+			return func() {
+				lines := make([]string, 0, len(reports)+1)
+				var succeeded int
+				for _, report := range reports {
+					result := "失败"
+					if report.OK {
+						succeeded++
+						result = "成功"
+					}
+					lines = append(lines, fmt.Sprintf("%s · %s · %s（%d 次）",
+						names[report.Address], result, report.Message, report.Attempts))
+				}
+				summary := fmt.Sprintf("成功 %d 台，失败 %d 台，未匹配 %d 台", succeeded, len(reports)-succeeded, skipped)
+				status.Set(strings.Join(append([]string{summary}, lines...), "\n"))
+			}, err
+		})
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Button("返回入库").OnClick(leave)
+		ui.Text("设备发现与 Wi-Fi 配网").Style(s.FontSize(24), s.FontWeight(s.Bold))
+		ui.Button("扫描附近设备").Disabled(busy).OnClick(scan)
+		ui.Button("取消当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
+		ui.Text(status)
+		ui.For(found, func(device devices.Device) string { return device.Address }, func(device devices.Device) {
+			ui.Button(fmt.Sprintf("%s · %s · %d dBm", device.Name, device.Address, device.RSSI)).
+				Disabled(busy).OnClick(func() { selected.Set(device.Address) })
+		})
+		ui.Text(func() string {
+			if selected.Get() == "" {
+				return "尚未选择单台设备"
+			}
+			return "已选择 " + selected.Get()
+		})
+		ui.Button("给所选设备配网").Disabled(func() bool { return busy.Get() || selected.Get() == "" }).
+			OnClick(func() { provision([]string{selected.Get()}, 0, false) })
+		ui.Checkbox(retry, "批量配网失败时重试一次").Disabled(busy)
+		ui.Button("按已登记编码批量配网").Disabled(func() bool { return busy.Get() || len(found.Get()) == 0 }).
+			OnClick(func() {
+				addresses, skipped := matchBatch(codes(), found.Get())
+				provision(addresses, skipped, retry.Get())
+			})
+	})
+}
+
+// 同名广播对应多个地址时不猜测设备，由操作员按地址单独选定。
+func matchBatch(codes []string, found []devices.Device) ([]string, int) {
+	byName := make(map[string]string, len(found))
+	for _, device := range found {
+		key := strings.ToUpper(strings.TrimSpace(device.Name))
+		if address, ok := byName[key]; !ok {
+			byName[key] = device.Address
+		} else if address != device.Address {
+			byName[key] = ""
+		}
+	}
+	seen := make(map[string]bool, len(codes))
+	var addresses []string
+	skipped := 0
+	for _, raw := range codes {
+		code := strings.ToUpper(strings.TrimSpace(raw))
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		if address := byName[code]; address != "" {
+			addresses = append(addresses, address)
+		} else {
+			skipped++
+		}
+	}
+	return addresses, skipped
+}

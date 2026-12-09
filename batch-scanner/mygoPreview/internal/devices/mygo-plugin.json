@@ -1,0 +1,18 @@
+{
+  "mobile": {
+    "id": "wanchun_preview_devices",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WanchunPreviewDevices",
+      "permissions": [
+        "BLUETOOTH",
+        "BLUETOOTH_ADMIN",
+        "BLUETOOTH_SCAN",
+        "BLUETOOTH_CONNECT",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ],
+      "dependencies": ["org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"]
+    }
+  }
+}
