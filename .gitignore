@@ -29,6 +29,7 @@ batch-scanner/.kotlin/
 batch-scanner/build/
 batch-scanner/*/build/
 /batch-scanner/mygoPreview/.mygo/
+/batch-scanner/mygoPreview/internal/update/android/AndroidUpdate.java
 batch-scanner/local.properties
 *.iml
 .idea/

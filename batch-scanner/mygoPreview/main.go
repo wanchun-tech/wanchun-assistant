@@ -27,7 +27,7 @@ var demoWorkbook []byte
 
 func main() {
 	if runtime.GOOS != "android" {
-		log.Fatal("万椿入库预览需要 Android")
+		log.Fatal("万椿设备调试助手需要 Android")
 	}
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
@@ -61,6 +61,7 @@ func inventoryView() {
 	var store tableStore
 	var scanned string
 	view := ui.Current()
+	buildUpdateBar := updateBar(view)
 
 	run := func(pending string, operation func() (string, error), apply func(string)) {
 		if busy.Get() {
@@ -280,6 +281,7 @@ func inventoryView() {
 			}, func() {
 				ui.Button("批量配网").Disabled(busy).OnClick(func() { showDevices.Set(true) })
 				ui.Text("批量入库").Style(s.FontSize(24), s.FontWeight(s.Bold))
+				buildUpdateBar()
 				ui.Text(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
 				ui.Show(func() bool { return !ready.Get() && !busy.Get() }, func() {
 					ui.Button("重试读取表格").OnClick(initialize)

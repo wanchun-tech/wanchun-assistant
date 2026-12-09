@@ -1,0 +1,10 @@
+{
+  "mobile": {
+    "id": "wanchun_update",
+    "android": {
+      "sources": ["android/*.kt", "android/AndroidUpdate.java"],
+      "class": "WanchunUpdate",
+      "permissions": ["REQUEST_INSTALL_PACKAGES"]
+    }
+  }
+}

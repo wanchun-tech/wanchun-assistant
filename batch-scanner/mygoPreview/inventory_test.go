@@ -3,9 +3,60 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestLegacySampleRoundTrip(t *testing.T) {
+	source, err := os.ReadFile("../androidApp/src/test/resources/sample_blank.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := readWorkbook("sample_blank.xlsx", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotIndex := -1
+	for i := range w.slots {
+		if w.slots[i].code == "" {
+			slotIndex = i
+			break
+		}
+	}
+	if slotIndex < 0 {
+		t.Fatal("legacy sample has no blank registration slot")
+	}
+	w.slots[slotIndex].code, w.slots[slotIndex].changed = "000123", true
+	data, err := w.export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.verifyExport("sample_blank.xlsx", data); err != nil {
+		t.Fatal(err)
+	}
+	_, originalParts, err := openZIP(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, newParts, err := openZIP(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, original := range originalParts {
+		if name == w.sheetPath {
+			continue
+		}
+		before, err := part(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := part(newParts[name])
+		if err != nil || !bytes.Equal(before, after) {
+			t.Errorf("unexpected change to %s: %v", name, err)
+		}
+	}
+}
 
 func TestDeviceCode(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{

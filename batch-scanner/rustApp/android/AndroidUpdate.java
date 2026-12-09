@@ -78,15 +78,18 @@ public final class AndroidUpdate {
     }
 
     public static synchronized String update(Context context, boolean install) throws Exception {
+        return update(context, install, false);
+    }
+
+    public static synchronized String update(Context context, boolean install, boolean mygo) throws Exception {
         if (!PACKAGE.equals(context.getPackageName()) || Build.VERSION.SDK_INT < 26) {
             return status("unsupported").toString();
         }
         if (!install) available = null;
         PackageManager pm = context.getPackageManager();
         PackageInfo installed = pm.getPackageInfo(PACKAGE, PackageManager.GET_META_DATA | SIGNING_FLAGS);
-        if (installed.applicationInfo == null || installed.applicationInfo.metaData == null
-                || !ABI.equals(installed.applicationInfo.metaData.getString(ABI_METADATA))
-                || !Arrays.asList(Build.SUPPORTED_ABIS).contains(ABI)) {
+        if (installed.applicationInfo == null || !Arrays.asList(Build.SUPPORTED_ABIS).contains(ABI)
+                || !isArm64(installed, mygo)) {
             return status("unsupported").toString();
         }
 
@@ -130,7 +133,7 @@ public final class AndroidUpdate {
             try {
                 download(release, file);
                 verifyArchive(pm, release, file, versionCode(installed));
-                return message(install(context, file));
+                return message(install(context, file, mygo));
             } catch (IOException error) {
                 if (cancelled) return message("已取消下载");
                 throw error;
@@ -145,6 +148,16 @@ public final class AndroidUpdate {
         } finally {
             if (file.exists() && !file.delete()) throw new IOException("无法清理下载缓存");
         }
+    }
+
+    private static boolean isArm64(PackageInfo installed, boolean mygo) throws IOException {
+        if (mygo) {
+            try (ZipFile apk = new ZipFile(installed.applicationInfo.sourceDir)) {
+                return apk.getEntry("lib/" + ABI + "/libmygoapp.so") != null;
+            }
+        }
+        return installed.applicationInfo.metaData != null
+                && ABI.equals(installed.applicationInfo.metaData.getString(ABI_METADATA));
     }
 
     private static JSONObject status(String value) throws Exception {
@@ -464,7 +477,7 @@ public final class AndroidUpdate {
         if (!hasNativeLibrary) throw new IOException("安装包缺少 arm64-v8a 原生库");
     }
 
-    private static String install(Context context, File file) throws Exception {
+    private static String install(Context context, File file, boolean mygo) throws Exception {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -516,7 +529,8 @@ public final class AndroidUpdate {
             if (Build.VERSION.SDK_INT >= 33) {
                 context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {
-                context.registerReceiver(receiver, filter, PACKAGE + ".UPDATE_RESULT", null);
+                String permission = mygo ? ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" : ".UPDATE_RESULT";
+                context.registerReceiver(receiver, filter, PACKAGE + permission, null);
             }
             registered = true;
             Intent callback = new Intent(action).setPackage(PACKAGE);
