@@ -46,6 +46,7 @@ func inventoryView() {
 	code := ui.NewSignal("")
 	status := ui.NewSignal("请选择一份 XLSX 表格")
 	busy := ui.NewSignal(false)
+	showDevices := ui.NewSignal(false)
 	view := ui.Current()
 
 	run := func(pending string, operation func() (string, error), apply func(string)) {
@@ -141,40 +142,53 @@ func inventoryView() {
 
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(14)).Children(func() {
-			ui.Text("万椿入库预览").Style(s.FontSize(24), s.FontWeight(s.Bold))
-			ui.Button("导入 XLSX").Style(s.MinHeight(48)).Disabled(busy).OnClick(doImport)
-			ui.Text(func() string {
-				if w := current.Get(); w != nil {
-					filled := 0
-					for _, slot := range w.slots {
-						if slot.code != "" {
-							filled++
+			ui.Show(showDevices, func() {
+				deviceTools(func() []string {
+					var codes []string
+					if w := current.Get(); w != nil {
+						for _, slot := range w.slots {
+							codes = append(codes, slot.code)
 						}
 					}
-					return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
-				}
-				return "尚未导入表格"
+					return codes
+				}, func() { showDevices.Set(false) })
+			}, func() {
+				ui.Button("设备发现与配网").Disabled(busy).OnClick(func() { showDevices.Set(true) })
+				ui.Text("万椿入库预览").Style(s.FontSize(24), s.FontWeight(s.Bold))
+				ui.Button("导入 XLSX").Style(s.MinHeight(48)).Disabled(busy).OnClick(doImport)
+				ui.Text(func() string {
+					if w := current.Get(); w != nil {
+						filled := 0
+						for _, slot := range w.slots {
+							if slot.code != "" {
+								filled++
+							}
+						}
+						return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
+					}
+					return "尚未导入表格"
+				})
+				ui.Text(func() string {
+					w := current.Get()
+					if index := nextSlot(w); index >= 0 {
+						slot := w.slots[index]
+						return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
+					}
+					if w != nil {
+						return "所有位置已填满"
+					}
+					return ""
+				})
+				ui.Button("扫描二维码").Style(s.MinHeight(48)).Disabled(unavailable).OnClick(doScan)
+				ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
+				ui.PrimaryButton("确认填入").Style(s.MinHeight(48)).Disabled(func() bool {
+					return unavailable() || strings.TrimSpace(code.Get()) == ""
+				}).OnClick(confirm)
+				ui.Button("导出 XLSX").Style(s.MinHeight(48)).Disabled(func() bool {
+					return busy.Get() || current.Get() == nil
+				}).OnClick(doExport)
+				ui.Text(status)
 			})
-			ui.Text(func() string {
-				w := current.Get()
-				if index := nextSlot(w); index >= 0 {
-					slot := w.slots[index]
-					return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
-				}
-				if w != nil {
-					return "所有位置已填满"
-				}
-				return ""
-			})
-			ui.Button("扫描二维码").Style(s.MinHeight(48)).Disabled(unavailable).OnClick(doScan)
-			ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
-			ui.PrimaryButton("确认填入").Style(s.MinHeight(48)).Disabled(func() bool {
-				return unavailable() || strings.TrimSpace(code.Get()) == ""
-			}).OnClick(confirm)
-			ui.Button("导出 XLSX").Style(s.MinHeight(48)).Disabled(func() bool {
-				return busy.Get() || current.Get() == nil
-			}).OnClick(doExport)
-			ui.Text(status)
 		})
 	})
 }
