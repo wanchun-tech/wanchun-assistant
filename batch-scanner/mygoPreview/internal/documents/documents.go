@@ -6,10 +6,14 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func SaveWorkbook(ctx context.Context, path string) (string, error) {
+func SaveWorkbook(ctx context.Context, path string, downloads bool) (string, error) {
 	var result struct {
 		URI string `json:"uri"`
 	}
-	err := mygo.Native("wanchun_documents").Call(ctx, "saveWorkbook", map[string]string{"path": path}, &result)
+	args := struct {
+		Path      string `json:"path"`
+		Downloads bool   `json:"downloads"`
+	}{Path: path, Downloads: downloads}
+	err := mygo.Native("wanchun_documents").Call(ctx, "saveWorkbook", args, &result)
 	return result.URI, err
 }

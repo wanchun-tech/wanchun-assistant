@@ -242,13 +242,13 @@ func inventoryView() {
 			}
 		})
 	}
-	doExport := func(share bool) {
+	doExport := func(share, downloads bool) {
 		w := current.Get()
 		if w == nil {
 			return
 		}
 		run("正在生成并重读导出文件", func() (string, error) {
-			saved, err := saveWorkbook(w, share)
+			saved, err := saveWorkbook(w, share, downloads)
 			if err != nil {
 				return "", fmt.Errorf("导出失败：%w", err)
 			}
@@ -260,6 +260,10 @@ func inventoryView() {
 			}
 			if share {
 				status.Set("已打开系统分享界面")
+				return
+			}
+			if downloads {
+				status.Set("已保存到下载，导出副本重读一致")
 				return
 			}
 			status.Set("已导出，导出副本重读一致")
@@ -341,10 +345,13 @@ func inventoryView() {
 				}).OnClick(undo)
 				ui.Button("导出 XLSX").Style(s.MinHeight(48)).Disabled(func() bool {
 					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(false) })
+				}).OnClick(func() { doExport(false, false) })
+				ui.Button("保存到下载").Disabled(func() bool {
+					return busy.Get() || current.Get() == nil
+				}).OnClick(func() { doExport(false, true) })
 				ui.Button("分享 XLSX").Disabled(func() bool {
 					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(true) })
+				}).OnClick(func() { doExport(true, false) })
 				ui.Button("删除当前表格").Disabled(func() bool {
 					return busy.Get() || selected.Get() < 0
 				}).OnClick(func() { deleteID.Set(tables.Get()[selected.Get()].ID) })
@@ -397,7 +404,7 @@ func pickWorkbook() (*workbook, error) {
 	return w, nil
 }
 
-func saveWorkbook(w *workbook, share bool) (string, error) {
+func saveWorkbook(w *workbook, share, downloads bool) (string, error) {
 	cache, err := mygo.App.Path(mygo.PathCache)
 	if err != nil {
 		return "", err
@@ -447,5 +454,5 @@ func saveWorkbook(w *workbook, share bool) (string, error) {
 		keep = true
 		return name, nil
 	}
-	return documents.SaveWorkbook(context.Background(), path)
+	return documents.SaveWorkbook(context.Background(), path, downloads)
 }
