@@ -1,0 +1,17 @@
+{
+  "mobile": {
+    "id": "wanchun_preview_qr",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WanchunPreviewScanner",
+      "permissions": ["CAMERA"],
+      "dependencies": [
+        "androidx.camera:camera-camera2:1.6.2",
+        "androidx.camera:camera-lifecycle:1.6.2",
+        "androidx.camera:camera-view:1.6.2",
+        "com.google.zxing:core:3.5.4"
+      ],
+      "application": ["<activity android:name=\"dev.mygo.WanchunPreviewScanActivity\" android:exported=\"false\" />"]
+    }
+  }
+}

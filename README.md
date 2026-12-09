@@ -92,6 +92,9 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 python -m pytest -q test_app.py      # 电脑网页版
 node test_camera.cjs                 # 页面扫码交互
 
+# Android App（MyGo 并装预览）
+powershell -NoProfile -ExecutionPolicy Bypass -File batch-scanner/mygoPreview/tools/package.ps1 -Abi arm64-v8a
+
 # Android App（NSH 版，发布用）
 #   首次：从 nsh v0.6.1 发行包的 nsh-embed-android.zip 取 nsh.aar，
 #   放到 batch-scanner/nshApp/androidHost/app/libs/
@@ -106,6 +109,8 @@ cd batch-scanner
 ```
 
 Android 部分需要 JDK 17、Android SDK 35 和 nsh 0.6.1（`batch-scanner/local.properties` 里的 `sdk.dir`）。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
+
+MyGo 并装候选的锁定工具链、构建及验收步骤见 [Android MyGo 预览](batch-scanner/mygoPreview/README.md)。
 
 ## 注意
 
