@@ -61,4 +61,3 @@ private fun errorName(code: Int): String = when (code) {
         0x0b -> "WiFi 扫描失败"
         else -> "未知错误码"
     }
-
