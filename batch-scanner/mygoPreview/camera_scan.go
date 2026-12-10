@@ -42,7 +42,7 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 	view := ui.Current()
 	preview := ui.NewSignal[*camera.Camera](nil)
 	capturing := ui.NewSignal(false)
-	candidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal("")}
+	candidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal(""), feedback: mygo.Haptics.Light}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	var cam *camera.Camera
 	var photoTimeout *time.Timer
@@ -127,7 +127,7 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 		status.Set("请移开旧码后重新对准，也可拍照识码")
 	}, confirm)
 	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		ui.WebView(preview.Get()).Hidden(candidate.present).Style(s.Width(s.Fill), s.Height(160))
+		cameraPreview(preview.Get()).Hidden(candidate.present)
 	})
 	actionPair(func() ui.Element {
 		return quietAction("关闭相机").OnClick(closePanel)
@@ -171,20 +171,33 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 	}()
 }
 
+func cameraPreview(cameraView ui.NativeWebView) ui.Element {
+	// CameraX PreviewView fills this square with an aspect-preserving center crop.
+	return ui.WebView(cameraView).Style(s.Width(s.Fill), s.MaxWidth(360), s.AspectRatio(1), s.AlignSelf(s.Center))
+}
+
 type scanCandidate struct {
 	raw, code *ui.Signal[string]
+	feedback  func()
 }
 
 func (c scanCandidate) present() bool { return c.raw.Get() != "" }
 
 func (c scanCandidate) accept(raw string) bool {
+	return !c.present() && c.show(raw)
+}
+
+// show publishes a decoded result before requesting feedback. A new explicit
+// image selection can replace a draft, while the camera accepts one per round.
+func (c scanCandidate) show(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	value := deviceCode(raw)
-	if c.present() || value == "" {
+	if value == "" {
 		return false
 	}
 	c.code.Set(value)
 	c.raw.Set(raw)
+	c.feedback()
 	return true
 }
 

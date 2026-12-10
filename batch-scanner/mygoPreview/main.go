@@ -70,7 +70,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	showCreate := ui.NewSignal(false)
 	deleteID := ui.NewSignal("")
 	var store tableStore
-	var scanned string
+	imageCandidate := scanCandidate{raw: ui.NewSignal(""), code: code, feedback: mygo.Haptics.Light}
 	cameraPosition := ui.NewSignal[*scanPosition](nil)
 	continuing := ui.NewSignal(false)
 	var imageGeneration uint64
@@ -112,7 +112,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 		continuing.Set(false)
 		current.Set(w)
 		selected.Set(index)
-		scanned = ""
+		imageCandidate.raw.Set("")
 		code.Set("")
 	}
 	addTable := func(pending string, load func() (*workbook, error)) {
@@ -177,17 +177,14 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 		})
 	}
 	applyScan := func(raw string) {
-		if raw == "" {
+		if strings.TrimSpace(raw) == "" {
 			status.Set("已取消扫码")
 			return
 		}
-		value := deviceCode(raw)
-		if value == "" {
+		if !imageCandidate.show(raw) {
 			status.Set("未取得设备编码")
 			return
 		}
-		scanned = raw
-		code.Set(value)
 		status.Set("已识别二维码，请确认填入")
 	}
 	doScanImage := func() {
@@ -238,7 +235,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	confirm := func() {
 		w := current.Get()
 		value := strings.TrimSpace(code.Get())
-		confirmRegistration(w, nextSlot(w), value, registrationRaw(value, scanned), false)
+		confirmRegistration(w, nextSlot(w), value, registrationRaw(value, imageCandidate.raw.Get()), false)
 	}
 	undo := func() {
 		index := selected.Get()
