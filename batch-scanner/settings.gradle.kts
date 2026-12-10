@@ -6,4 +6,3 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "BatchScanner"
-include(":shared", ":androidApp")

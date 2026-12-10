@@ -57,7 +57,7 @@ USB 连接可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，这�
 - 手机与设备保持在 3 米内，中间别隔承重墙。
 - 某台一直扫不到，长按它的配网键 3 秒让它重新进入配网模式。
 
-配网协议（帧格式、CRC、DH 协商、AES-OFB）与原万椿配网 App 逐字节一致，仓库内用厂家参考帧做了单元测试；移植前的 Dart 参考实现和生成脚本存档在 `batch-scanner/tools/legacy-flutter/`。换手机或换固件后建议先拿一台现场验证。
+配网协议（帧格式、CRC、DH 协商、AES-OFB）与原万椿配网 App 逐字节一致，仓库内用厂家参考帧做了单元测试（`batch-scanner/mygoPreview/tools/regression/`）。换手机或换固件后建议先拿一台现场验证。
 
 ## 安装
 
@@ -76,11 +76,10 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 ├─ test_app.py / test_camera.cjs   服务端与页面交互测试
 ├─ 使用说明.md                面向登记人员的电脑网页版操作手册
 ├─ 启动扫码.cmd 等            Windows 一键启动 / 无线调试脚本
-├─ batch-scanner/            Android App
-│  ├─ nshApp/               发布版：Native Shell（embed/ 是 TSX 界面，androidHost/ 是薄 Kotlin 宿主）
-│  ├─ androidApp/           0.5.1 的 Compose 实现，保留仅供参考
-│  ├─ shared/               协议、XLSX、离线表存储、设备清单等共用 Kotlin 代码
-│  └─ tools/legacy-flutter/  移植前的 Dart 参考实现与参考帧/清单生成脚本
+├─ batch-scanner/            Android App（MyGo）
+│  ├─ mygoPreview/          正式版：MyGo 安卓应用（Go 源码、Kotlin 插件、工具与文档）
+│  ├─ gradlew / gradlew.bat / gradle/   只供 MyGo 回归工程使用的 Gradle 包装器
+│  └─ settings.gradle.kts   Gradle 根工程设置
 └─ docs/images/             README 截图
 ```
 
@@ -92,25 +91,16 @@ App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant
 python -m pytest -q test_app.py      # 电脑网页版
 node test_camera.cjs                 # 页面扫码交互
 
-# Android App（MyGo 并装预览）
+# Android App（MyGo 正式版）
 powershell -NoProfile -ExecutionPolicy Bypass -File batch-scanner/mygoPreview/tools/package.ps1 -Abi arm64-v8a
 
-# Android App（NSH 版，发布用）
-#   首次：从 nsh v0.6.1 发行包的 nsh-embed-android.zip 取 nsh.aar，
-#   放到 batch-scanner/nshApp/androidHost/app/libs/
-powershell -ExecutionPolicy Bypass -File batch-scanner/nshApp/tools/build.ps1
-# 等价的两步：
-#   cd batch-scanner/nshApp/embed; nsh check .; nsh build . --release --out ../androidHost/app/src/main/assets/nsh
-#   cd ../androidHost; .\gradlew.bat assembleDebug   # 发布单包：assembleRelease -Puniversal=true
-
-# 旧 Compose 版（参考）与共用 Kotlin 测试
-cd batch-scanner
-.\gradlew.bat :shared:jvmTest :androidApp:testDebugUnitTest
+# Android 插件的 JVM 回归（厂家参考帧与配网队列）
+.\batch-scanner\gradlew.bat -p batch-scanner/mygoPreview/tools/regression test
 ```
 
-Android 部分需要 JDK 17、Android SDK 35 和 nsh 0.6.1（`batch-scanner/local.properties` 里的 `sdk.dir`）。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
+Android 部分需要 JDK 21、Android SDK 平台 36、Build Tools 36.0.0、完整的 Android NDK 和 Go 1.27.3。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
 
-MyGo 并装候选的锁定工具链、构建及验收步骤见 [Android MyGo 预览](batch-scanner/mygoPreview/README.md)。
+MyGo 版的锁定工具链、构建及验收步骤见 [Android MyGo 正式版](batch-scanner/mygoPreview/README.md)。
 
 ## 注意
 

@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- TSX 通过字符串名找 drawable（TabBar 的 icon），资源压缩器看不到这层引用，这里显式保留。 -->
-<resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_tab_inventory,@drawable/ic_tab_network" />

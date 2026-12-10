@@ -1,5 +1,7 @@
 # MyGo 迁移回归基线
 
+> 文中 rustApp、nshApp、androidApp 的路径已在 2026-12-10 的清理中删除，本文按原样留作记录。
+
 采集日期 2026-12-09。源码基线为 `61e4fbc5c5348a257964c083ed7c389f3ba9e1cb`，采集分支为 `kettu/wanchunassistant-mygo-app`。按已批准的 MyGo beta.6 迁移方案，使用 Rust/NSH 0.7.4 双页作为功能对照，使用旧 TSX/Kotlin 源码作为数据兼容参考。
 
 ## 版本与环境

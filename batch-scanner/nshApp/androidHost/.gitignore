@@ -1,7 +1,0 @@
-.gradle/
-build/
-app/build/
-local.properties
-# nsh 运行时与构建产物：按 README 的步骤从 nsh 发行包取 / 由 nsh build 生成
-app/libs/nsh.aar
-app/src/main/assets/nsh/
