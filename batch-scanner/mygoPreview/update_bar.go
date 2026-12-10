@@ -43,7 +43,9 @@ func updateBar(view *ui.Context) func() {
 			}
 		}
 		go func() {
-			timeout := 25 * time.Second
+			// 接口通道、发行页逐个源尝试和清单附件按测速顺序尝试各有自己的时限，
+			// 直连超时时整体可能接近一分钟，留足时间再判定失败。
+			timeout := 90 * time.Second
 			if install {
 				timeout = 11 * time.Minute
 			}

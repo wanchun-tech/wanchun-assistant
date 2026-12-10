@@ -86,6 +86,10 @@ public final class AndroidUpdate {
     private static final long MAX_APK = 256L * 1024 * 1024;
     private static final int MAX_REDIRECTS = 3;
     private static final int IO_TIMEOUT_MS = 8000;
+    // 备用通道的总时限：发行页逐个源尝试、清单附件按测速顺序逐个源尝试，各自共用一个时限，
+    // 避免直连超时把后面的加速源时间挤掉。
+    private static final int RELEASE_PAGE_BUDGET_MS = 12_000;
+    private static final int MANIFEST_BUDGET_MS = 12_000;
     private static final int PROBE_BYTES = 256 * 1024;
     private static final long PROBE_DEADLINE_MS = 5000;
     private static final String CACHE_NAME = "stable-update.apk";
@@ -120,6 +124,8 @@ public final class AndroidUpdate {
     }
 
     public static synchronized String update(Context context, boolean install, boolean mygo) throws Exception {
+        // 旧的 Rust 版不再支持应用内更新：发行里没有它的附件，直接返回不支持，不去请求 GitHub。
+        if (!mygo) return status("unsupported").toString();
         if (!PACKAGE.equals(context.getPackageName()) || Build.VERSION.SDK_INT < 26) {
             return status("unsupported").toString();
         }
@@ -423,10 +429,44 @@ public final class AndroidUpdate {
         return release;
     }
 
+    // 备用通道：发行页跳转。GitHub 直连的 releases/latest 先试，连接失败、超时或不是跳转状态码就
+    // 依次试每个加速源前缀加同一个地址；只认第一跳的 Location，不解析 HTML，也不跟随跳转。
     private static Release readManifestFromRedirect(String apk) throws IOException {
-        long deadline = deadline(16_000);
-        requirePublicHost(RELEASE_LATEST);
-        HttpsURLConnection connection = connect(RELEASE_LATEST, "*/*", deadline);
+        String tag = null;
+        Safe last = null;
+        long deadline = deadline(RELEASE_PAGE_BUDGET_MS);
+        for (String prefix : DOWNLOAD_SOURCES) {
+            try {
+                tag = readTagFromReleasePage(URI.create(prefix + RELEASE_LATEST), deadline);
+                Log.i(TAG, "发行页通道标签 " + tag + "（" + hostOf(prefix) + "）");
+                break;
+            } catch (NoRelease error) {
+                // 只有 GitHub 直连的 404 才表示确实没有发行；加速源的 404 只当作这个源不可用。
+                if (prefix.isEmpty()) throw error;
+                Log.w(TAG, "发行页读取失败 " + hostOf(prefix) + "：暂无发行");
+                last = new Safe("发行页返回状态码 404");
+            } catch (Safe error) {
+                Log.w(TAG, "发行页读取失败 " + hostOf(prefix) + "：" + error.getMessage());
+                last = error;
+            }
+        }
+        if (tag == null) throw last == null ? new Safe("无法读取发行页") : last;
+        // 发行页通道拿不到发行说明，也拿不到附件摘要。清单附件此时不可信，
+        // 只按下面同样的字段校验解析，安装包仍由固定签名证书兜底。
+        Map<String, Object> fields = readAssetManifestRanked(tag, apk);
+        return new Release(fields, tag.substring(1), -1, "", apk);
+    }
+
+    private static String readTagFromReleasePage(URI url, long deadline) throws IOException {
+        requirePublicHost(url);
+        HttpsURLConnection connection;
+        try {
+            connection = connect(url, "*/*", deadline);
+        } catch (Safe error) {
+            throw error;
+        } catch (IOException | RuntimeException error) {
+            throw new Safe("无法连接发行页");
+        }
         String location;
         try {
             int code = connection.getResponseCode();
@@ -447,31 +487,33 @@ public final class AndroidUpdate {
         } finally {
             connection.disconnect();
         }
-        String tag = tagFromLocation(location);
-        Log.i(TAG, "发行页通道标签 " + tag);
-        // 发行页通道拿不到发行说明，也拿不到附件摘要，清单附件只从 GitHub 直连读取。
-        Map<String, Object> fields = readAssetManifest(tag, apk + ".json", null);
-        return new Release(fields, tag.substring(1), -1, "", apk);
+        return tagFromLocation(url, location);
     }
 
-    private static String tagFromLocation(String location) throws IOException {
+    // Location 必须是 https、无用户信息、无片段、主机解析到公网地址，路径以发行标签结尾。
+    // 加速源会把完整的 GitHub 地址接在它自己的路径后面，两种形态都要能取出标签。
+    private static String tagFromLocation(URI base, String location) throws IOException {
         if (location == null || location.isEmpty() || location.length() > 8192) {
             throw new Safe("发行页跳转地址无效");
         }
         URI next;
         try {
-            next = RELEASE_LATEST.resolve(new URI(location));
+            next = base.resolve(new URI(location));
         } catch (URISyntaxException | IllegalArgumentException error) {
             throw new Safe("发行页跳转地址无效");
         }
-        if (!"https".equals(next.getScheme()) || !"github.com".equals(next.getHost())
-                || next.getRawUserInfo() != null || next.getRawFragment() != null) {
+        String host = next.getHost();
+        if (!"https".equals(next.getScheme()) || host == null || next.getRawUserInfo() != null
+                || next.getRawFragment() != null
+                || !(host.equals(next.getRawAuthority()) || (host + ":443").equals(next.getRawAuthority()))) {
             throw new Safe("发行页跳转超出许可范围");
         }
-        String prefix = "/" + REPO + "/releases/tag/";
-        String path = next.getPath();
-        if (path == null || !path.startsWith(prefix)) throw new Safe("发行页跳转不是版本标签");
-        String tag = path.substring(prefix.length());
+        requirePublicHost(next);
+        String path = next.getRawPath();
+        String marker = "/" + REPO + "/releases/tag/";
+        int at = path == null ? -1 : path.lastIndexOf(marker);
+        if (at < 0) throw new Safe("发行页跳转不是版本标签");
+        String tag = path.substring(at + marker.length());
         if (!tag.matches(TAG_PATTERN)) throw new Safe("发行标签无效");
         return tag;
     }
@@ -495,6 +537,28 @@ public final class AndroidUpdate {
             }
         }
         throw new Safe("无法读取更新清单附件");
+    }
+
+    // 备用通道的 .apk.json：按测速顺序依次试直连和各加速源，取第一个能解析成合法清单的。
+    // 清单内容不可信，所以解析和字段校验与接口通道完全一样（版本、构建号、摘要），
+    // 装错包由安装前的固定签名证书校验兜底。
+    private static Map<String, Object> readAssetManifestRanked(String tag, String apk) throws IOException {
+        String base = RELEASE_ROOT + "download/" + tag + "/";
+        long deadline = deadline(MANIFEST_BUDGET_MS);
+        Safe last = null;
+        for (Source candidate : rankSources(base + apk)) {
+            try {
+                byte[] data = fetch(URI.create(candidate.prefix + base + apk + ".json"),
+                        "application/json", MAX_MANIFEST, deadline);
+                Map<String, Object> fields = parseObject(data);
+                Log.i(TAG, "清单附件读取成功 " + candidate.host);
+                return fields;
+            } catch (Safe error) {
+                last = error;
+                Log.w(TAG, "清单附件读取失败 " + candidate.host + "：" + error.getMessage());
+            }
+        }
+        throw new Safe("无法读取更新清单附件" + (last == null ? "" : "：" + last.getMessage()));
     }
 
     private static String hostOf(String prefix) {

@@ -2,7 +2,8 @@ param(
     [string]$Tag = 'v0.7.9',
     [string]$Asset = 'wanchun-assistant-mygo-arm64-v8a.apk',
     [string[]]$Prefix,
-    [int]$TimeoutSeconds = 10
+    [int]$TimeoutSeconds = 10,
+    [switch]$ReleasePage
 )
 
 # 探测更新下载源：对每个前缀 + 真实发行附件地址发 Range: bytes=0-262143，
@@ -11,6 +12,11 @@ param(
 # batch-scanner/rustApp/android/AndroidUpdate.java 的 DOWNLOAD_SOURCES。
 # 用法：pwsh -NoProfile -File probe-update-sources.ps1 -Tag v0.7.9
 #       pwsh -NoProfile -File probe-update-sources.ps1 -Prefix '', 'https://example.com/'
+#
+# 加 -ReleasePage 改为探测备用通道的发行页：对每个前缀 + releases/latest 发一个不跟随跳转的请求，
+# 记录状态码和 Location，并按应用里的规则取出标签（Location 必须是 https，路径以
+# /wanchun-tech/wanchun-assistant/releases/tag/<tag> 结尾）。返回 200 HTML 的源不可用。
+# 用法：pwsh -NoProfile -File probe-update-sources.ps1 -ReleasePage
 
 $ErrorActionPreference = 'Continue'
 $target = "https://github.com/wanchun-tech/wanchun-assistant/releases/download/$Tag/$Asset"
@@ -28,6 +34,44 @@ if (!$Prefix) {
         'https://ghfast.top/',
         'https://ghproxy.net/'
     )
+}
+
+if ($ReleasePage) {
+    $page = 'https://github.com/wanchun-tech/wanchun-assistant/releases/latest'
+    $marker = '/wanchun-tech/wanchun-assistant/releases/tag/'
+    foreach ($candidate in $Prefix) {
+        $name = if ($candidate) { $candidate } else { '(direct)' }
+        $headers = Join-Path $env:TEMP ("probe-page-" + [guid]::NewGuid().ToString('N') + '.txt')
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $code = & curl.exe -sS -o NUL --max-time $TimeoutSeconds --connect-timeout 6 `
+            -D $headers -w '%{http_code}' ($candidate + $page) 2>$null
+        $watch.Stop()
+        $location = ''
+        if (Test-Path -LiteralPath $headers) {
+            foreach ($line in Get-Content -LiteralPath $headers) {
+                if ($line -match '^(?i)location:\s*(.+?)\s*$') { $location = $Matches[1] }
+            }
+            Remove-Item -LiteralPath $headers -Force -ErrorAction SilentlyContinue
+        }
+        $tag = ''
+        $path = ''
+        if ($location -match '^https://') {
+            $path = ([uri]$location).AbsolutePath
+        } elseif ($location.StartsWith('/')) {
+            # 加速源返回相对地址时，按应用里的做法对请求地址解析，这里只需要路径部分。
+            $path = ($location -split '\?')[0]
+        }
+        if ($path) {
+            $at = $path.LastIndexOf($marker)
+            if ($at -ge 0) {
+                $candidateTag = $path.Substring($at + $marker.Length)
+                if ($candidateTag -cmatch '^v[A-Za-z0-9][A-Za-z0-9._+\-]{0,79}$') { $tag = $candidateTag }
+            }
+        }
+        Write-Output ("{0,-28} code={1,-4} ms={2,-6} tag={3,-10} location={4}" -f
+            $name, $code, [int]$watch.ElapsedMilliseconds, $(if ($tag) { $tag } else { '(none)' }), $location)
+    }
+    return
 }
 
 $tmp = Join-Path $env:TEMP ("probe-" + [guid]::NewGuid().ToString('N'))
