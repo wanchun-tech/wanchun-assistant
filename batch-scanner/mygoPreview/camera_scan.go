@@ -37,57 +37,60 @@ func (p *scanPosition) label() string {
 }
 
 func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active func() bool,
-	capturing, busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(string),
+	busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(string, string),
 ) {
 	view := ui.Current()
 	preview := ui.NewSignal[*camera.Camera](nil)
-	candidate := ui.NewSignal("")
+	capturing := ui.NewSignal(false)
+	candidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal("")}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	var cam *camera.Camera
+	var photoTimeout *time.Timer
 	closed := false
+	var scanGeneration uint64
 	ui.OnCleanup(func() {
 		closed = true
 		cancel()
+		if photoTimeout != nil {
+			photoTimeout.Stop()
+		}
 		if cam != nil {
 			cam.Destroy()
 		}
 	})
 	canAccept := func() bool {
-		return !closed && active() && !busy.Get() && candidate.Get() == ""
+		return !closed && active() && !busy.Get() && !capturing.Get() && !candidate.present()
 	}
 	accept := func(raw string) {
-		value := deviceCode(raw)
-		if !canAccept() || value == "" {
+		if !canAccept() || !candidate.accept(raw) {
 			return
 		}
-		if slices.ContainsFunc(position.table.slots, func(s slot) bool { return s.code == value }) {
-			status.Set("该设备编码已在当前表格中，请对准下一台设备")
+		if slices.ContainsFunc(position.table.slots, func(s slot) bool { return s.code == candidate.code.Get() }) {
+			status.Set("该设备编码已在当前表格中，请核对或修改后确认")
 			return
 		}
-		candidate.Set(strings.TrimSpace(raw))
 		status.Set("请核对位置与编码后确认")
 	}
 	capture := func() {
-		if cam == nil || !canAccept() || capturing.Get() {
+		if cam == nil || !canAccept() {
 			return
 		}
 		c := cam
+		scanGeneration++
 		capturing.Set(true)
 		status.Set("正在拍照识码…")
 		finished := false
 		timeout := time.AfterFunc(25*time.Second, func() {
 			view.Post(func() {
-				if finished {
+				if finished || closed || !active() {
 					return
 				}
 				finished = true
-				capturing.Set(false)
-				if !closed && active() {
-					closePanel()
-					status.Set("拍照识码超时，已关闭相机。可重新扫码或从图片识别。")
-				}
+				closePanel()
+				status.Set("拍照识码超时，已关闭相机。可重新扫码或从图片识别。")
 			})
 		})
+		photoTimeout = timeout
 		go func() {
 			// Wait for the SDK reply even after closing the panel so the returned
 			// JPEG can still be removed. Camera destruction unbinds ImageCapture.
@@ -102,6 +105,9 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 				}
 				finished = true
 				timeout.Stop()
+				if closed || !active() {
+					return
+				}
 				capturing.Set(false)
 				if !canAccept() {
 					return
@@ -116,32 +122,19 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 	}
 
 	cardTitle(position.label())
+	cameraResultEditor(candidate, func() bool { return closed || !active() || busy.Get() }, func() {
+		scanGeneration++
+		status.Set("请移开旧码后重新对准，也可拍照识码")
+	}, confirm)
 	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		ui.WebView(preview.Get()).Style(s.Width(s.Fill), s.Height(160))
-	})
-	ui.Show(func() bool { return candidate.Get() != "" }, func() {
-		ui.Text(func() string { return "识别结果 " + deviceCode(candidate.Get()) }).Style(s.BreakAll(true))
+		ui.WebView(preview.Get()).Hidden(candidate.present).Style(s.Width(s.Fill), s.Height(160))
 	})
 	actionPair(func() ui.Element {
 		return quietAction("关闭相机").OnClick(closePanel)
 	}, func() ui.Element {
 		return action("拍照识码").Disabled(func() bool {
-			return preview.Get() == nil || capturing.Get() || busy.Get() || candidate.Get() != ""
+			return preview.Get() == nil || !canAccept()
 		}).OnClick(capture)
-	})
-	ui.Show(func() bool { return candidate.Get() != "" }, func() {
-		actionPair(func() ui.Element {
-			return quietAction("重新识别").Disabled(busy).OnClick(func() {
-				candidate.Set("")
-				status.Set("请移开旧码后重新对准，也可拍照识码")
-			})
-		}, func() ui.Element {
-			return primaryAction("确认填入").Disabled(busy).OnClick(func() {
-				if !closed && active() && !busy.Get() {
-					confirm(candidate.Get())
-				}
-			})
-		})
 	})
 
 	go func() {
@@ -156,11 +149,12 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 				return
 			}
 			c, err := camera.New(window(), camera.Options{OnCode: func(code camera.Code) {
-				if capturing.Get() {
+				if !canAccept() {
 					return
 				}
+				generation := scanGeneration
 				view.Post(func() {
-					if !capturing.Get() {
+					if generation == scanGeneration {
 						accept(code.Text)
 					}
 				})
@@ -175,4 +169,45 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 			status.Set("请对准单个二维码。实时未读出时，可点拍照识码。")
 		})
 	}()
+}
+
+type scanCandidate struct {
+	raw, code *ui.Signal[string]
+}
+
+func (c scanCandidate) present() bool { return c.raw.Get() != "" }
+
+func (c scanCandidate) accept(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	value := deviceCode(raw)
+	if c.present() || value == "" {
+		return false
+	}
+	c.code.Set(value)
+	c.raw.Set(raw)
+	return true
+}
+
+func cameraResultEditor(candidate scanCandidate, unavailable func() bool, retry func(), confirm func(string, string)) {
+	ui.Show(candidate.present, func() {
+		deviceCodeInput(candidate.code, unavailable)
+		actionPair(func() ui.Element {
+			return quietAction("重新识别").Disabled(unavailable).OnClick(func() {
+				if unavailable() || !candidate.present() {
+					return
+				}
+				retry()
+				candidate.raw.Set("")
+			})
+		}, func() ui.Element {
+			return primaryAction("确认填入").Disabled(func() bool {
+				return unavailable() || strings.TrimSpace(candidate.code.Get()) == ""
+			}).OnClick(func() {
+				value := strings.TrimSpace(candidate.code.Get())
+				if !unavailable() && candidate.present() && value != "" {
+					confirm(value, registrationRaw(value, candidate.raw.Get()))
+				}
+			})
+		})
+	})
 }

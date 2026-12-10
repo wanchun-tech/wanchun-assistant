@@ -49,6 +49,17 @@ func nextSlot(w *workbook) int {
 	return slices.IndexFunc(w.slots, func(s slot) bool { return s.code == "" })
 }
 
+func deviceCodeInput(code *ui.Signal[string], unavailable func() bool) {
+	ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
+}
+
+func registrationRaw(value, scanned string) string {
+	if scanned != "" && deviceCode(scanned) == value {
+		return scanned
+	}
+	return value
+}
+
 func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool) {
 	tables := ui.NewSignalFunc([]savedTable(nil), nil)
 	selected := ui.NewSignal(-1)
@@ -62,7 +73,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	var scanned string
 	cameraPosition := ui.NewSignal[*scanPosition](nil)
 	continuing := ui.NewSignal(false)
-	capturing := ui.NewSignal(false)
+	var imageGeneration uint64
 	closeCamera := func() {
 		if cameraPosition.Get() != nil {
 			cameraPosition.Set(nil)
@@ -71,6 +82,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	}
 	ui.Effect(func() {
 		if !visible() {
+			imageGeneration++
 			closeCamera()
 		}
 	})
@@ -179,13 +191,23 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 		status.Set("已识别二维码，请确认填入")
 	}
 	doScanImage := func() {
+		generation := imageGeneration
+		var scanErr error
 		run("请选择二维码图片", func() (string, error) {
 			raw, err := scanner.ReadImage(context.Background())
-			if err != nil {
-				return "", fmt.Errorf("扫码失败：%w", err)
-			}
+			scanErr = err
 			return raw, nil
-		}, applyScan)
+		}, func(raw string) {
+			if !visible() || imageGeneration != generation {
+				status.Set("已取消扫码")
+				return
+			}
+			if scanErr != nil {
+				status.Set(fmt.Sprintf("扫码失败：%v", scanErr))
+				return
+			}
+			applyScan(raw)
+		})
 	}
 	changeRegistration := func(index int, value, raw, message string, timestamp int64, fromCamera bool) {
 		tableIndex := selected.Get()
@@ -216,11 +238,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	confirm := func() {
 		w := current.Get()
 		value := strings.TrimSpace(code.Get())
-		raw := value
-		if scanned != "" && deviceCode(scanned) == value {
-			raw = scanned
-		}
-		confirmRegistration(w, nextSlot(w), value, raw, false)
+		confirmRegistration(w, nextSlot(w), value, registrationRaw(value, scanned), false)
 	}
 	undo := func() {
 		index := selected.Get()
@@ -337,7 +355,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 				primaryAction("扫描二维码").Disabled(unavailable).OnClick(startCamera)
 			})
 			action("从图片识别二维码").Disabled(unavailable).OnClick(doScanImage)
-			ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
+			deviceCodeInput(code, unavailable)
 			action("确认填入").Disabled(func() bool {
 				return unavailable() || strings.TrimSpace(code.Get()) == ""
 			}).OnClick(confirm)
@@ -349,9 +367,9 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			active := func() bool {
 				return visible() && cameraPosition.Get() == position && position.matches(current.Get())
 			}
-			cameraScanPanel(window, position, active, capturing, busy, status, closeCamera, func(raw string) {
+			cameraScanPanel(window, position, active, busy, status, closeCamera, func(value, raw string) {
 				if active() {
-					confirmRegistration(position.table, position.index, deviceCode(raw), raw, true)
+					confirmRegistration(position.table, position.index, value, raw, true)
 				}
 			})
 		})
