@@ -31,8 +31,6 @@ object Blufi {
 
     const val CTRL_ENCRYPTED = 1
     const val CTRL_CHECKSUM = 1 shl 1
-    const val CTRL_DIRECTION_INPUT = 1 shl 2
-    const val CTRL_REQUIRE_ACK = 1 shl 3
     const val CTRL_FRAG = 1 shl 4
 
     /** 单帧最大载荷（超过就分片），与小程序实现一致 */
@@ -117,10 +115,9 @@ class DhKeyPair private constructor(
     }
 }
 
-class BlufiFrame(val bytes: ByteArray, val seq: Int, val encrypted: Boolean)
+class BlufiFrame(val bytes: ByteArray, val seq: Int)
 
 class ParsedFrame(
-    val type: Int,
     val subType: Int,
     val payload: ByteArray,
     val fragmented: Boolean,
@@ -131,12 +128,10 @@ class ParsedFrame(
 class BlufiCodec {
     private var sequence = 0
 
-    val seq: Int get() = sequence
-
     /** 协商长度帧（seq 不递增，写的是当前 seq，通常是 0）。 */
     fun buildNegTotalLen(totalLength: Int): BlufiFrame {
         val data = byteArrayOf(Blufi.SUBTYPE_NEG.toByte(), (totalLength shr 8 and 0xff).toByte(), (totalLength and 0xff).toByte())
-        return BlufiFrame(frame(Blufi.PACKAGE_VALUE, Blufi.SUBTYPE_NEG, 0, sequence, data), sequence, false)
+        return BlufiFrame(frame(Blufi.PACKAGE_VALUE, Blufi.SUBTYPE_NEG, 0, sequence, data), sequence)
     }
 
     /** 协商数据帧（分片，明文 + CRC）。 */
@@ -162,7 +157,6 @@ class BlufiCodec {
                 byteArrayOf(typeByte(Blufi.PACKAGE_VALUE, Blufi.SUBTYPE_NEG), control.toByte(), sequence.toByte(), length.toByte()) +
                     body + byteArrayOf((crc and 0xff).toByte(), (crc shr 8 and 0xff).toByte()),
                 sequence,
-                false,
             )
         }
         return frames
@@ -182,7 +176,6 @@ class BlufiCodec {
         return BlufiFrame(
             byteArrayOf(typeByte(Blufi.PACKAGE_CONTROL, Blufi.SUBTYPE_END), Blufi.CTRL_ENCRYPTED.toByte(), sequence.toByte(), 0),
             sequence,
-            true,
         )
     }
 
@@ -209,7 +202,6 @@ class BlufiCodec {
                 byteArrayOf(typeByte(packageType, subType), control.toByte(), sequence.toByte(), length.toByte()) +
                     encrypted + byteArrayOf((crc and 0xff).toByte(), (crc shr 8 and 0xff).toByte()),
                 sequence,
-                true,
             )
         } while (rest.isNotEmpty())
         return frames
@@ -236,7 +228,6 @@ fun parseFrame(raw: ByteArray, key: ByteArray?): ParsedFrame? {
     val seq = raw[2].toInt() and 0xff
     val length = raw[3].toInt() and 0xff
     if (raw.size < 4 + length) return null
-    val type = typeByte and 0x03
     val subType = typeByte shr 2
     val encrypted = control and Blufi.CTRL_ENCRYPTED != 0
     val frag = control and Blufi.CTRL_FRAG != 0
@@ -245,7 +236,7 @@ fun parseFrame(raw: ByteArray, key: ByteArray?): ParsedFrame? {
         if (key == null) return null
         body = aesOfb(key, seq, body)
     }
-    return ParsedFrame(type, subType, body, frag, encrypted)
+    return ParsedFrame(subType, body, frag, encrypted)
 }
 
 fun ByteArray.toHex(): String = joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
