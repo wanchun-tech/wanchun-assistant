@@ -9,7 +9,7 @@ param(
 # 探测更新下载源：对每个前缀 + 真实发行附件地址发 Range: bytes=0-262143，
 # 记录状态码、是否 206、Content-Length、首 256 KiB 的 SHA-256 和耗时。
 # 只有返回 206、长度正好 256 KiB 且摘要与 GitHub 直连一致的源，才可以放进
-# batch-scanner/rustApp/android/AndroidUpdate.java 的 DOWNLOAD_SOURCES。
+# batch-scanner/mygoPreview/internal/update/android/AndroidUpdate.java 的 DOWNLOAD_SOURCES。
 # 用法：pwsh -NoProfile -File probe-update-sources.ps1 -Tag v0.7.9
 #       pwsh -NoProfile -File probe-update-sources.ps1 -Prefix '', 'https://example.com/'
 #

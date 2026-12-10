@@ -16,9 +16,9 @@ kotlin.sourceSets.main {
 }
 
 val referenceTests = tasks.register<Sync>("copyReferenceTests") {
-    from("../../../androidApp/src/test/java/com/piliang/batch/prov/BlufiProtocolTest.kt")
+    from("reference/BlufiProtocolTest.kt")
     into(layout.buildDirectory.dir("generated/referenceTests"))
     filter { line -> line.replace("package com.piliang.batch.prov", "package dev.mygo") }
 }
 kotlin.sourceSets.test { kotlin.srcDir(referenceTests) }
-sourceSets.test { resources.srcDir("../../../androidApp/src/test/resources") }
+sourceSets.test { resources.srcDir("reference/resources") }

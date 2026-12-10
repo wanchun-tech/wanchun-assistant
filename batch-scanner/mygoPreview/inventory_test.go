@@ -9,7 +9,7 @@ import (
 )
 
 func TestLegacySampleRoundTrip(t *testing.T) {
-	source, err := os.ReadFile("../androidApp/src/test/resources/sample_blank.xlsx")
+	source, err := os.ReadFile("testdata/sample_blank.xlsx")
 	if err != nil {
 		t.Fatal(err)
 	}

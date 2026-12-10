@@ -7,7 +7,7 @@ import (
 )
 
 func TestLegacyTableRoundTrip(t *testing.T) {
-	source, err := os.ReadFile("../rustApp/tests/fixtures/demo.xlsx")
+	source, err := os.ReadFile("demo.xlsx")
 	if err != nil {
 		t.Fatal(err)
 	}

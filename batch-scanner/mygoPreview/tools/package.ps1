@@ -18,8 +18,6 @@ $androidTools = Join-Path $sdk 'build-tools/36.0.0'
 $expectedSigner = '7b946b6579869e69bbfb814748c7a400acfae8a0f480f44d8ad5de81e8085d6c'
 $version = [version]$config.version
 $versionCode = $version.Major * 10000 + $version.Minor * 100 + $version.Build
-$updateSource = Join-Path $project '../rustApp/android/AndroidUpdate.java'
-$updateTarget = Join-Path $project 'internal/update/android/AndroidUpdate.java'
 Push-Location -LiteralPath $project
 try {
     $actualGo = & go env GOVERSION
@@ -29,13 +27,9 @@ try {
     & go build -mod=readonly -o $mygo github.com/egoist/mygo/cmd/mygo
     if ($LASTEXITCODE -ne 0) { throw '构建锁定版 MyGo CLI 失败' }
 
+    # 更新桥 AndroidUpdate.java 已是本目录的源文件（internal/update/android），打包时直接编译。
     # MyGo beta.6 prefixes plugin source filenames. Package visibility lets
     # javac compile the shared updater under that name beside its Kotlin bridge.
-    $source = [IO.File]::ReadAllText($updateSource)
-    $source = $source.Replace('package com.piliang.batch.rusthost;', 'package dev.mygo;')
-    $source = $source.Replace('public final class AndroidUpdate', 'final class AndroidUpdate')
-    [IO.File]::WriteAllText($updateTarget, $source)
-
     $arguments = @('build', '-platform', "android/$architecture", '-o', $out)
     if ($Debug) { $arguments += '-debug' }
     & $mygo @arguments
