@@ -63,7 +63,7 @@ USB 连接可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，这�
 
 App 安装包在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 下载（附件名 `wanchun-assistant-mygo-arm64-v8a.apk`），支持 Android 8.0 及以上。传到手机安装；或用 USB 调试连接电脑，把 APK 放到项目根目录后双击 `安装万椿设备调试助手.cmd`。
 
-当前版本 0.7.11（构建号 711），MyGo 版：底部两个页签「入库」「配网」，0.7.9 起界面改为澎湃OS 4 风格，
+当前版本 0.7.11（构建号 711），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
 包名 `com.piliang.batch` 与数据格式不变，可直接覆盖升级旧版。应用内更新走 GitHub Releases 和内置加速源。
 蓝牙配网和相机扫码还没有真机验证，建议先拿 1–2 台设备试。
 

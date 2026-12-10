@@ -60,7 +60,6 @@ func inventoryView(current *ui.Signal[*workbook]) {
 	var store tableStore
 	var scanned string
 	view := ui.Current()
-	buildUpdateBar := updateBar(view)
 
 	run := func(pending string, operation func() (string, error), apply func(string)) {
 		if busy.Get() {
@@ -365,7 +364,6 @@ func inventoryView(current *ui.Signal[*workbook]) {
 			return busy.Get() || current.Get() == nil
 		}).OnClick(func() { doExport(true, false) })
 	})
-	sectionCard("", buildUpdateBar)
 	initialize()
 }
 

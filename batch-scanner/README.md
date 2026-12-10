@@ -6,7 +6,7 @@
 
 在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 页面下载最新的 `wanchun-assistant-mygo-arm64-v8a.apk`，支持 Android 8.0 及以上。传到手机安装；也可用 USB 调试连接电脑，把 APK 放到项目根目录后双击「安装万椿设备调试助手.cmd」。
 
-App 底部两个页签：**入库**（本文档）和 **配网**（希卡立 X1 / L4P 蓝牙写 WiFi，见下文）。
+App 底部三个页签：**入库**（本文档）、**配网**（希卡立 X1 / L4P 蓝牙写 WiFi，见下文）和 **设置**（「检查更新」和当前版本）。
 
 电脑端的使用方法见项目根目录的 [README.md](../README.md)，完整操作手册见 [使用说明.md](../使用说明.md)。
 

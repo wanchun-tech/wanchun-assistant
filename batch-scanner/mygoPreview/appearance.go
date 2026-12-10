@@ -10,6 +10,7 @@ var (
 	accentTint    = s.Hex("#EAF2FF")
 	inventoryIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M9 9.5v10m0-5h11.5"/></svg>`))
 	networkIcon   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 8.5a13.5 13.5 0 0 1 17 0M6.5 12a8.7 8.7 0 0 1 11 0m-8 3.5a4 4 0 0 1 5 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg>`))
+	settingsIcon  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`))
 )
 
 func appView() {
@@ -35,6 +36,7 @@ func appView() {
 	const (
 		inventory = iota
 		network
+		settings
 	)
 	selected := ui.NewSignal(inventory)
 	current := ui.NewSignal[*workbook](nil)
@@ -54,6 +56,9 @@ func appView() {
 				}
 				return codes
 			}, networkVisible)
+		})
+		tabPage(func() bool { return selected.Get() == settings }, func() {
+			settingsView()
 		})
 		bottomTabs(selected)
 	})
@@ -79,7 +84,7 @@ func bottomTabs(selected *ui.Signal[int]) {
 		for i, item := range []struct {
 			label string
 			icon  *ui.SVG
-		}{{"入库", inventoryIcon}, {"配网", networkIcon}} {
+		}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
 			active := func() bool { return selected.Get() == i }
 			color := func() s.Color {
 				if active() {
