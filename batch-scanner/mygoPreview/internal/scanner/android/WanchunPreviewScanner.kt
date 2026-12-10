@@ -2,14 +2,14 @@ package dev.mygo
 
 import android.Manifest
 import android.app.Activity
-import android.content.Intent
-import android.os.Bundle
-import android.os.Build
-import android.provider.MediaStore
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
-import com.google.zxing.RGBLuminanceSource
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.util.Size
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
@@ -19,22 +19,44 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.multi.qrcode.QRCodeMultiReader
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
 private const val EXTRA_TEXT = "qrText"
 private const val REPLY_TEXT = "text"
 private const val FAILURE = "scanFailure"
+
+// The analysis stream's size. CameraX's default is about 640x480, in which a
+// label's QR code is a few dozen pixels across; ask for 720p and take what
+// the device has nearest to it.
+private val ANALYSIS_SIZE = Size(1280, 720)
+
+private fun qrScanner(): BarcodeScanner = BarcodeScanning.getClient(
+    BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+)
+
+/** The non-blank texts of the codes ML Kit found in [image], or null when it could not read it. */
+private fun mlKitCodes(scanner: BarcodeScanner, image: InputImage): Set<String>? = try {
+    Tasks.await(scanner.process(image))
+        .mapNotNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
+        .toSet()
+} catch (_: Exception) {
+    null
+}
 
 class WanchunPreviewScanner : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
@@ -67,8 +89,9 @@ class WanchunPreviewScanner : MyGoPlugin {
         }
     }
     private fun pickImage(reply: PluginReply) {
-        val resolver = PluginHost.activity?.contentResolver
-        if (resolver == null) {
+        val activity = PluginHost.activity
+        val resolver = activity?.contentResolver
+        if (activity == null || resolver == null) {
             reply.failure(PluginFailure("NoActivity", "无法打开图片选择器"))
             return
         }
@@ -81,7 +104,7 @@ class WanchunPreviewScanner : MyGoPlugin {
                 } else {
                     Thread {
                         try {
-                            val codes = imageCodes(resolver, uri)
+                            val codes = imageCodes(activity, resolver, uri)
                             when (codes.size) {
                                 1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single()))
                                 0 -> reply.failure(PluginFailure("NoCode", "图片中未识别到二维码"))
@@ -107,7 +130,22 @@ class WanchunPreviewScanner : MyGoPlugin {
         }
     }
 
-    private fun imageCodes(resolver: android.content.ContentResolver, uri: Uri): Set<String> {
+    private fun imageCodes(activity: Activity, resolver: android.content.ContentResolver, uri: Uri): Set<String> {
+        val scanner = qrScanner()
+        try {
+            // ML Kit reads the file as it is, with whatever orientation it has.
+            val image = try {
+                InputImage.fromFilePath(activity, uri)
+            } catch (_: Exception) {
+                null
+            }
+            if (image != null) {
+                val codes = mlKitCodes(scanner, image)
+                if (codes != null && codes.isNotEmpty()) return codes
+            }
+        } finally {
+            scanner.close()
+        }
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         require(options.outWidth > 0 && options.outHeight > 0)
@@ -121,8 +159,7 @@ class WanchunPreviewScanner : MyGoPlugin {
         try {
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
-            return readCodes(QRCodeMultiReader(), BinaryBitmap(HybridBinarizer(source)))
+            return QrFrameDecoder.decodeRgb(bitmap.width, bitmap.height, pixels)
         } finally {
             bitmap.recycle()
         }
@@ -133,6 +170,10 @@ class WanchunPreviewScanner : MyGoPlugin {
 class WanchunPreviewScanActivity : ComponentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var analysis: ImageAnalysis? = null
+    private var provider: ProcessCameraProvider? = null
+    private var scanner: BarcodeScanner? = null
+    private var statusView: TextView? = null
+    private var finished = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,68 +198,98 @@ class WanchunPreviewScanActivity : ComponentActivity() {
             insets
         }
         setContentView(layout)
+        statusView = status
+        scanner = qrScanner()
         val camera = ProcessCameraProvider.getInstance(this)
         camera.addListener({
-            if (!isFinishing && !isDestroyed) {
-                try {
-                    val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-                    val reader = QRCodeMultiReader()
-                    val analyzer = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                    analysis = analyzer
-                    analyzer.setAnalyzer(executor) { frame ->
-                        val codes = frame.use { decode(reader, it) }
-                        if (codes.isNotEmpty()) runOnUiThread {
-                            if (!isFinishing && !isDestroyed) {
-                                if (codes.size == 1) {
-                                    setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, codes.single()))
-                                    finish()
-                                } else {
-                                    status.text = "识别到多个二维码，请只保留一个"
-                                }
-                            }
-                        }
-                    }
-                    camera.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analyzer)
-                } catch (error: Exception) {
-                    setResult(RESULT_CANCELED, Intent().putExtra(FAILURE, "无法启动后置相机"))
-                    finish()
+            if (isFinishing || isDestroyed) return@addListener
+            try {
+                val cameraProvider = camera.get()
+                if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                    fail("这台设备没有可用的后置相机")
+                    return@addListener
                 }
+                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                val analyzer = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(
+                                ResolutionStrategy(ANALYSIS_SIZE, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                            )
+                            .build()
+                    )
+                    .build()
+                analysis = analyzer
+                analyzer.setAnalyzer(executor) { frame -> analyze(frame) }
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analyzer)
+                provider = cameraProvider
+            } catch (error: Exception) {
+                fail("无法启动后置相机")
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun decode(reader: QRCodeMultiReader, frame: ImageProxy): Set<String> {
-        val y = frame.planes[0]
-        if (y.pixelStride != 1) return emptySet()
-        val crop = frame.cropRect
-        val width = crop.width()
-        val height = crop.height()
-        if (width <= 0 || height <= 0) return emptySet()
-        val buffer = y.buffer
-        val start = buffer.position() + crop.top * y.rowStride + crop.left
-        if (start + (height - 1) * y.rowStride + width > buffer.limit()) return emptySet()
-        val pixels = ByteArray(width * height)
-        for (row in 0 until height) {
-            buffer.position(start + row * y.rowStride)
-            buffer.get(pixels, row * width, width)
+    private fun analyze(frame: ImageProxy) {
+        val codes = try {
+            readFrame(frame)
+        } catch (_: Exception) {
+            emptySet()
+        } finally {
+            frame.close()
         }
-        val source = PlanarYUVLuminanceSource(pixels, width, height, 0, 0, width, height, false)
-        return readCodes(reader, BinaryBitmap(HybridBinarizer(source)))
+        if (codes.isEmpty() || finished) return
+        runOnUiThread {
+            if (finished || isFinishing || isDestroyed) return@runOnUiThread
+            if (codes.size == 1) {
+                finished = true
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, codes.single()))
+                finish()
+            } else {
+                statusView?.text = "识别到多个二维码，请只保留一个"
+            }
+        }
+    }
+
+    /** ML Kit first, as the versions before the MyGo port did; ZXing on the Y plane when it finds nothing. */
+    private fun readFrame(frame: ImageProxy): Set<String> {
+        val rotation = frame.imageInfo.rotationDegrees
+        val region = lumaRegion(frame)
+        val media = frame.image
+        val detector = scanner
+        if (media != null && detector != null) {
+            val codes = mlKitCodes(detector, InputImage.fromMediaImage(media, rotation))
+            if (codes != null && codes.isNotEmpty()) return codes
+        }
+        return region?.let { QrFrameDecoder.decode(it, rotation) } ?: emptySet()
+    }
+
+    /** The Y plane of [frame] as it comes, rows padded to the row stride, with the frame's crop rectangle. */
+    private fun lumaRegion(frame: ImageProxy): LumaRegion? {
+        val plane = frame.planes[0]
+        val crop = frame.cropRect
+        if (plane.pixelStride != 1 || crop.width() <= 0 || crop.height() <= 0) return null
+        val buffer = plane.buffer
+        val pixels = ByteArray(buffer.remaining())
+        buffer.get(pixels)
+        return LumaRegion(pixels, plane.rowStride, crop.left, crop.top, crop.width(), crop.height())
+    }
+
+    private fun fail(message: String) {
+        if (finished) return
+        finished = true
+        setResult(RESULT_CANCELED, Intent().putExtra(FAILURE, message))
+        finish()
     }
 
     override fun onDestroy() {
+        finished = true
         analysis?.clearAnalyzer()
+        provider?.unbindAll()
+        scanner?.close()
         executor.shutdown()
         super.onDestroy()
     }
-}
-
-private fun readCodes(reader: QRCodeMultiReader, bitmap: BinaryBitmap): Set<String> = try {
-    reader.decodeMultiple(bitmap).mapNotNull { it.text?.takeIf(String::isNotBlank) }.toSet()
-} catch (_: ReaderException) {
-    emptySet()
-} finally {
-    reader.reset()
 }
