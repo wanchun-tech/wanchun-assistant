@@ -109,10 +109,10 @@ func updateBar(view *ui.Context) func() {
 
 	run(false, true)
 	return func() {
-		ui.Button("检查更新").Disabled(func() bool { return busy.Get() && reportFeedback.Get() }).
+		quietAction("检查更新").Disabled(func() bool { return busy.Get() && reportFeedback.Get() }).
 			OnClick(func() { run(false, false) })
 		ui.Show(func() bool { return notice.Get() != "" }, func() {
-			ui.Text(func() string {
+			caption(func() string {
 				if cancelling.Get() {
 					return "正在取消下载…"
 				}
@@ -124,12 +124,12 @@ func updateBar(view *ui.Context) func() {
 		})
 		ui.Show(func() bool { return available.Get().Version != "" }, func() {
 			ui.Show(func() bool { return available.Get().Notes != "" }, func() {
-				ui.Text(func() string { return available.Get().Notes })
+				caption(func() string { return available.Get().Notes })
 			})
-			ui.Button("下载并安装").Disabled(busy).OnClick(func() { run(true, false) })
+			action("下载并安装").Disabled(busy).OnClick(func() { run(true, false) })
 		})
 		ui.Show(func() bool { return progress.Get() >= 0 }, func() {
-			ui.Button("取消下载").Disabled(cancelling).OnClick(func() {
+			action("取消下载").Disabled(cancelling).OnClick(func() {
 				cancelling.Set(true)
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

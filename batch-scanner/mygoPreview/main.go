@@ -33,7 +33,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "万椿设备调试助手",
-			Content: ui.View(inventoryView),
+			Content: ui.View(appView),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -48,15 +48,13 @@ func nextSlot(w *workbook) int {
 	return slices.IndexFunc(w.slots, func(s slot) bool { return s.code == "" })
 }
 
-func inventoryView() {
-	current := ui.NewSignal[*workbook](nil)
+func inventoryView(current *ui.Signal[*workbook]) {
 	tables := ui.NewSignalFunc([]savedTable(nil), nil)
 	selected := ui.NewSignal(-1)
 	ready := ui.NewSignal(false)
 	code := ui.NewSignal("")
 	status := ui.NewSignal("请选择一份 XLSX 表格")
 	busy := ui.NewSignal(false)
-	showDevices := ui.NewSignal(false)
 	showCreate := ui.NewSignal(false)
 	deleteID := ui.NewSignal("")
 	var store tableStore
@@ -271,105 +269,103 @@ func inventoryView() {
 	}
 	unavailable := func() bool { return busy.Get() || nextSlot(current.Get()) < 0 }
 
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(14)).Children(func() {
-			ui.Show(showDevices, func() {
-				deviceTools(func() []string {
-					var codes []string
-					if w := current.Get(); w != nil {
-						for _, slot := range w.slots {
-							codes = append(codes, slot.code)
-						}
+	pageTitle("入库")
+	caption(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
+	sectionCard("当前表格", func() {
+		cardTitle(func() string {
+			if w := current.Get(); w != nil {
+				filled := 0
+				for _, slot := range w.slots {
+					if slot.code != "" {
+						filled++
 					}
-					return codes
-				}, func() { showDevices.Set(false) })
-			}, func() {
-				ui.Button("批量配网").Disabled(busy).OnClick(func() { showDevices.Set(true) })
-				ui.Text("批量入库").Style(s.FontSize(24), s.FontWeight(s.Bold))
-				buildUpdateBar()
-				ui.Text(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
-				ui.Show(func() bool { return !ready.Get() && !busy.Get() }, func() {
-					ui.Button("重试读取表格").OnClick(initialize)
-				})
-				storageUnavailable := func() bool { return busy.Get() || !ready.Get() }
-				ui.Button("导入 Excel").Disabled(storageUnavailable).OnClick(func() {
-					addTable("正在选择表格", func() (*workbook, error) { return pickWorkbook(false) })
-				})
-				ui.Button("导入本应用保存的表格").Disabled(storageUnavailable).OnClick(func() {
-					addTable("正在读取下载目录中的导出表格", func() (*workbook, error) { return pickWorkbook(true) })
-				})
-				ui.Button("导入内置示例（调试）").Disabled(storageUnavailable).OnClick(func() {
-					addTable("正在导入示例", func() (*workbook, error) { return readWorkbook("demo.xlsx", demoWorkbook) })
-				})
-				ui.Button("建表").Disabled(storageUnavailable).OnClick(func() { showCreate.Set(!showCreate.Get()) })
-				ui.Show(showCreate, func() { createTableForm(addTable, busy) })
-				ui.For(tables, func(table savedTable) string { return table.ID }, func(table savedTable) {
-					ui.Button(table.Name).Disabled(func() bool {
-						index := selected.Get()
-						return busy.Get() || (index >= 0 && tables.Get()[index].ID == table.ID)
-					}).OnClick(func() {
-						index := slices.IndexFunc(tables.Get(), func(item savedTable) bool { return item.ID == table.ID })
-						if index >= 0 {
-							openTable(index)
-						}
-					})
-				})
-				ui.Text(func() string {
-					if w := current.Get(); w != nil {
-						filled := 0
-						for _, slot := range w.slots {
-							if slot.code != "" {
-								filled++
-							}
-						}
-						return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
-					}
-					return "尚未导入表格"
-				})
-				ui.Text(func() string {
-					w := current.Get()
-					if index := nextSlot(w); index >= 0 {
-						slot := w.slots[index]
-						return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
-					}
-					if w != nil {
-						return "所有位置已填满"
-					}
-					return ""
-				})
-				ui.Button("扫描二维码").Style(s.MinHeight(48)).Disabled(unavailable).OnClick(func() { doScan(false) })
-				ui.Button("从图片识别二维码").Disabled(unavailable).OnClick(func() { doScan(true) })
-				ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
-				ui.PrimaryButton("确认填入").Style(s.MinHeight(48)).Disabled(func() bool {
-					return unavailable() || strings.TrimSpace(code.Get()) == ""
-				}).OnClick(confirm)
-				ui.Button("撤销上一条").Disabled(func() bool {
-					return busy.Get() || selected.Get() < 0 || lastRegistration(tables.Get()[selected.Get()]) < 0
-				}).OnClick(undo)
-				ui.Button("保存到下载").Style(s.MinHeight(48)).Disabled(func() bool {
-					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(false, true) })
-				ui.Button("导出 XLSX 到其他位置").Disabled(func() bool {
-					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(false, false) })
-				ui.Button("分享 XLSX").Disabled(func() bool {
-					return busy.Get() || current.Get() == nil
-				}).OnClick(func() { doExport(true, false) })
-				ui.Button("删除当前表格").Disabled(func() bool {
-					return busy.Get() || selected.Get() < 0
-				}).OnClick(func() { deleteID.Set(tables.Get()[selected.Get()].ID) })
-				ui.Show(func() bool {
-					index := selected.Get()
-					return index >= 0 && deleteID.Get() == tables.Get()[index].ID
-				}, func() {
-					ui.Text("删除此表及其登记进度？")
-					ui.Button("确认删除").Disabled(busy).OnClick(deleteTable)
-					ui.Button("取消删除").Disabled(busy).OnClick(func() { deleteID.Set("") })
-				})
-				ui.Text(status)
-			})
+				}
+				return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
+			}
+			return "尚未导入表格"
+		})
+		caption(func() string {
+			w := current.Get()
+			if index := nextSlot(w); index >= 0 {
+				slot := w.slots[index]
+				return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
+			}
+			if w != nil {
+				return "所有位置已填满"
+			}
+			return ""
 		})
 	})
+	sectionCard("扫码登记", func() {
+		primaryAction("扫描二维码").Disabled(unavailable).OnClick(func() { doScan(false) })
+		action("从图片识别二维码").Disabled(unavailable).OnClick(func() { doScan(true) })
+		ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
+		action("确认填入").Disabled(func() bool {
+			return unavailable() || strings.TrimSpace(code.Get()) == ""
+		}).OnClick(confirm)
+		quietAction("撤销上一条").Disabled(func() bool {
+			return busy.Get() || selected.Get() < 0 || lastRegistration(tables.Get()[selected.Get()]) < 0
+		}).OnClick(undo)
+		caption(status)
+	})
+	sectionCard("表格管理", func() {
+		ui.Show(func() bool { return !ready.Get() && !busy.Get() }, func() {
+			action("重试读取表格").OnClick(initialize)
+		})
+		storageUnavailable := func() bool { return busy.Get() || !ready.Get() }
+		actionPair(func() ui.Element {
+			return action("导入 Excel").Disabled(storageUnavailable).OnClick(func() {
+				addTable("正在选择表格", func() (*workbook, error) { return pickWorkbook(false) })
+			})
+		}, func() ui.Element {
+			return action("导入本应用保存的表格").Disabled(storageUnavailable).OnClick(func() {
+				addTable("正在读取下载目录中的导出表格", func() (*workbook, error) { return pickWorkbook(true) })
+			})
+		})
+		actionPair(func() ui.Element {
+			return action("导入内置示例（调试）").Disabled(storageUnavailable).OnClick(func() {
+				addTable("正在导入示例", func() (*workbook, error) { return readWorkbook("demo.xlsx", demoWorkbook) })
+			})
+		}, func() ui.Element {
+			return action("建表").Disabled(storageUnavailable).OnClick(func() { showCreate.Set(!showCreate.Get()) })
+		})
+		ui.Show(showCreate, func() { createTableForm(addTable, busy) })
+		ui.Show(func() bool { return len(tables.Get()) > 0 }, func() { cardTitle("切换表格") })
+		ui.For(tables, func(table savedTable) string { return table.ID }, func(table savedTable) {
+			actionRow(table.Name).Disabled(func() bool {
+				index := selected.Get()
+				return busy.Get() || (index >= 0 && tables.Get()[index].ID == table.ID)
+			}).OnClick(func() {
+				index := slices.IndexFunc(tables.Get(), func(item savedTable) bool { return item.ID == table.ID })
+				if index >= 0 {
+					openTable(index)
+				}
+			})
+		})
+		dangerAction("删除当前表格").Disabled(func() bool {
+			return busy.Get() || selected.Get() < 0
+		}).OnClick(func() { deleteID.Set(tables.Get()[selected.Get()].ID) })
+		ui.Show(func() bool {
+			index := selected.Get()
+			return index >= 0 && deleteID.Get() == tables.Get()[index].ID
+		}, func() {
+			ui.Text("删除此表及其登记进度？")
+			dangerAction("确认删除").Disabled(busy).OnClick(deleteTable)
+			action("取消删除").Disabled(busy).OnClick(func() { deleteID.Set("") })
+		})
+	})
+	sectionCard("导出", func() {
+		actionRow("保存到下载").Disabled(func() bool {
+			return busy.Get() || current.Get() == nil
+		}).OnClick(func() { doExport(false, true) })
+		actionRow("导出 XLSX 到其他位置").Disabled(func() bool {
+			return busy.Get() || current.Get() == nil
+		}).OnClick(func() { doExport(false, false) })
+		actionRow("分享 XLSX").Disabled(func() bool {
+			return busy.Get() || current.Get() == nil
+		}).OnClick(func() { doExport(true, false) })
+	})
+	sectionCard("", buildUpdateBar)
 	initialize()
 }
 

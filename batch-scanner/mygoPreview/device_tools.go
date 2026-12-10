@@ -63,7 +63,7 @@ func matchesLocation(code, kind, floor, room string) bool {
 		(room == "" || spot.room == room)
 }
 
-func deviceTools(codes func() []string, leave func()) {
+func deviceTools(codes func() []string, visible func() bool) {
 	view := ui.Current()
 	found := ui.NewSignalFunc([]devices.Device(nil), nil)
 	selected := ui.NewSignal("")
@@ -252,41 +252,33 @@ func deviceTools(codes func() []string, leave func()) {
 		})
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Button("返回入库").OnClick(leave)
-		ui.Text("设备发现与 Wi-Fi 配网").Style(s.FontSize(24), s.FontWeight(s.Bold))
-		ui.Text("安卓扫描需要使用期间的精确定位权限。应用只扫描附近蓝牙设备，不读取或上传位置。")
-		ui.Button("扫描附近设备").Disabled(busy).OnClick(scan)
-		ui.Button("取消当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
+	pageTitle("配网")
+	sectionCard("扫描与状态", func() {
+		caption("安卓扫描需要使用期间的精确定位权限。应用只扫描附近蓝牙设备，不读取或上传位置。")
+		primaryAction("扫描附近设备").Disabled(busy).OnClick(scan)
+		action("取消当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
 		ui.Text(status)
-		ui.Text(progress)
+		ui.Show(func() bool { return progress.Get() != "" }, func() { caption(progress) })
 		ui.For(visibleDevices, func(device devices.Device) string { return device.Address }, func(device devices.Device) {
-			ui.Button(fmt.Sprintf("%s · %s · %d dBm", device.Name+" · "+locationLabel(device.Name), device.Address, device.RSSI)).
-				Disabled(busy).OnClick(func() { selected.Set(device.Address) })
+			actionRow(fmt.Sprintf("%s · %s · %d dBm", device.Name+" · "+locationLabel(device.Name), device.Address, device.RSSI)).
+				Style(s.Background(func() s.Color {
+					if selected.Get() == device.Address {
+						return accentTint
+					}
+					return surfaceTint
+				})).Disabled(busy).OnClick(func() { selected.Set(device.Address) })
 		})
+	})
+	sectionCard("单台与批量配网", func() {
 		ui.Text(func() string {
 			if selected.Get() == "" {
 				return "尚未选择单台设备"
 			}
 			return "已选择 " + selected.Get()
 		})
-		ui.Button("给所选设备配网").Disabled(func() bool { return busy.Get() || selected.Get() == "" }).
+		action("给所选设备配网").Disabled(func() bool { return busy.Get() || selected.Get() == "" }).
 			OnClick(func() { provision([]string{selected.Get()}, 0, 1, false, false) })
-		ui.Button("载入内置清单（266 台）").Disabled(busy).OnClick(func() { list.Set(strings.Join(parseCodes(builtInCatalog, ""), "\n")) })
-		ui.Button("载入当前表格的登记编码").Disabled(busy).OnClick(func() { list.Set(strings.Join(codes(), "\n")) })
-		ui.Button("清空清单").Disabled(busy).OnClick(func() { list.Set("") })
-		listCaption := ui.Text("粘贴设备编码清单")
-		ui.TextArea(list).ReadOnly(busy).Lines(3, 6).LabelledBy(listCaption)
-		labeledInput("筛选编码", filter).Disabled(busy)
-		ui.Select(kind, []string{"全部类型", "X1", "L4P"})
-		ui.Select(floor, []string{"全部楼层", "2楼", "3楼", "3A楼", "5楼"})
-		labeledInput("筛选房间", room).Disabled(busy)
-		ui.Text(func() string {
-			return fmt.Sprintf("清单 %d 台，筛选后 %d 台", len(parseCodes(list.Get(), "")), len(filteredCodes()))
-		})
-		labeledInput("并发数（1–5）", concurrency).Disabled(busy)
-		ui.Checkbox(retry, "批量配网失败时重试一次").Disabled(busy)
-		ui.Button("按清单批量配网").Disabled(func() bool { return busy.Get() || len(found.Get()) == 0 }).
+		action("按清单批量配网").Disabled(func() bool { return busy.Get() || len(found.Get()) == 0 }).
 			OnClick(func() {
 				parallel, err := strconv.Atoi(strings.TrimSpace(concurrency.Get()))
 				if err != nil || parallel < 1 || parallel > 5 {
@@ -296,7 +288,28 @@ func deviceTools(codes func() []string, leave func()) {
 				addresses, skipped := matchBatch(filteredCodes(), found.Get())
 				provision(addresses, skipped, parallel, retry.Get(), true)
 			})
-		ui.Button("保存设置").Disabled(busy).OnClick(func() {
+	})
+	sectionCard("清单与筛选", func() {
+		actionPair(func() ui.Element {
+			return action("载入内置清单（266 台）").Disabled(busy).OnClick(func() { list.Set(strings.Join(parseCodes(builtInCatalog, ""), "\n")) })
+		}, func() ui.Element {
+			return action("载入当前表格的登记编码").Disabled(busy).OnClick(func() { list.Set(strings.Join(codes(), "\n")) })
+		})
+		quietAction("清空清单").Disabled(busy).OnClick(func() { list.Set("") })
+		listCaption := caption("粘贴设备编码清单")
+		ui.TextArea(list).ReadOnly(busy).Lines(3, 6).LabelledBy(listCaption)
+		labeledInput("筛选编码", filter).Disabled(busy)
+		ui.Select(kind, []string{"全部类型", "X1", "L4P"})
+		ui.Select(floor, []string{"全部楼层", "2楼", "3楼", "3A楼", "5楼"})
+		labeledInput("筛选房间", room).Disabled(busy)
+		caption(func() string {
+			return fmt.Sprintf("清单 %d 台，筛选后 %d 台", len(parseCodes(list.Get(), "")), len(filteredCodes()))
+		})
+	})
+	sectionCard("并发与重试设置", func() {
+		labeledInput("并发数（1–5）", concurrency).Disabled(busy)
+		ui.Switch(retry, "批量配网失败时重试一次").Disabled(busy)
+		action("保存设置").Disabled(busy).OnClick(func() {
 			parallel, err := strconv.Atoi(strings.TrimSpace(concurrency.Get()))
 			if err != nil || parallel < 1 || parallel > 5 {
 				status.Set("并发数须为 1 到 5")
@@ -310,7 +323,9 @@ func deviceTools(codes func() []string, leave func()) {
 				return func() { status.Set("已保存配网设置") }, err
 			})
 		})
-		ui.Button("查看配网历史").Disabled(busy).OnClick(func() { readData(false) })
+	})
+	sectionCard("历史记录", func() {
+		action("查看配网历史").Disabled(busy).OnClick(func() { readData(false) })
 		ui.Show(showHistory, func() {
 			const pageSize = 20
 			ui.Text(func() string {
@@ -329,12 +344,12 @@ func deviceTools(codes func() []string, leave func()) {
 				}
 				return report.String()
 			})
-			ui.Button("上一页").Disabled(func() bool { return historyPage.Get() == 0 }).OnClick(func() { historyPage.Set(historyPage.Get() - 1) })
-			ui.Button("下一页").Disabled(func() bool { return (historyPage.Get()+1)*pageSize >= len(history.Get()) }).OnClick(func() { historyPage.Set(historyPage.Get() + 1) })
-			ui.Button("清空配网记录").Disabled(busy).OnClick(func() { confirmClear.Set(true) })
+			action("上一页").Disabled(func() bool { return historyPage.Get() == 0 }).OnClick(func() { historyPage.Set(historyPage.Get() - 1) })
+			action("下一页").Disabled(func() bool { return (historyPage.Get()+1)*pageSize >= len(history.Get()) }).OnClick(func() { historyPage.Set(historyPage.Get() + 1) })
+			dangerAction("清空配网记录").Disabled(busy).OnClick(func() { confirmClear.Set(true) })
 			ui.Show(confirmClear, func() {
 				ui.Text("清空全部配网记录？")
-				ui.Button("确认清空").Disabled(busy).OnClick(func() {
+				dangerAction("确认清空").Disabled(busy).OnClick(func() {
 					run("正在清空配网记录", func(string) (func(), error) {
 						ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
 						defer done()
@@ -347,12 +362,22 @@ func deviceTools(codes func() []string, leave func()) {
 						}, err
 					})
 				})
-				ui.Button("保留记录").OnClick(func() { confirmClear.Set(false) })
+				action("保留记录").OnClick(func() { confirmClear.Set(false) })
 			})
-			ui.Button("收起配网历史").OnClick(func() { showHistory.Set(false); confirmClear.Set(false) })
+			action("收起配网历史").OnClick(func() { showHistory.Set(false); confirmClear.Set(false) })
 		})
 	})
-	readData(true)
+
+	loaded := false
+	ui.Effect(func() {
+		if visible() && !loaded {
+			loaded = true
+			ui.Untrack(func() struct{} {
+				readData(true)
+				return struct{}{}
+			})
+		}
+	})
 }
 
 func batchSummary(results []devices.Result, skipped int) string {

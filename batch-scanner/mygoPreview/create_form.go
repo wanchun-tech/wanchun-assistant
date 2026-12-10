@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 
+	s "github.com/egoist/mygo/style"
+
 	"github.com/egoist/mygo/ui"
 )
 
 func labeledInput(label string, value *ui.Signal[string]) ui.Element {
-	caption := ui.Text(label)
-	return ui.TextInput(value).LabelledBy(caption)
+	labelText := caption(label)
+	return ui.TextInput(value).LabelledBy(labelText).Style(s.MinHeight(48))
 }
 
 func createTableForm(add func(string, func() (*workbook, error)), busy *ui.Signal[bool]) {
@@ -20,7 +22,7 @@ func createTableForm(add func(string, func() (*workbook, error)), busy *ui.Signa
 	labeledInput("表名", name).Disabled(busy)
 	labeledInput("房间数", rooms).Disabled(busy)
 	roomRule := numberingFields("房号", "", busy)
-	ui.Checkbox(hasBeds, "包含床位").Disabled(busy)
+	ui.Switch(hasBeds, "包含床位").Disabled(busy)
 	labeledInput("每房床数", beds).Disabled(func() bool { return busy.Get() || !hasBeds.Get() })
 	bedRule := numberingFields("床号", "床", busy)
 
@@ -43,7 +45,7 @@ func createTableForm(add func(string, func() (*workbook, error)), busy *ui.Signa
 		bedLabels, err := bedRule().labels(bedCount)
 		return roomLabels, bedLabels, err
 	}
-	ui.Button("预览编号").Disabled(busy).OnClick(func() {
+	action("预览编号").Disabled(busy).OnClick(func() {
 		roomLabels, bedLabels, err := labels()
 		if err != nil {
 			preview.Set(err.Error())
@@ -51,8 +53,8 @@ func createTableForm(add func(string, func() (*workbook, error)), busy *ui.Signa
 		}
 		preview.Set(fmt.Sprintf("%s 至 %s · %d 个位置", roomLabels[0], roomLabels[len(roomLabels)-1], len(roomLabels)*max(1, len(bedLabels))))
 	})
-	ui.Text(preview)
-	ui.Button("创建 XLSX").Disabled(busy).OnClick(func() {
+	caption(preview)
+	primaryAction("创建 XLSX").Disabled(busy).OnClick(func() {
 		roomLabels, bedLabels, err := labels()
 		if err != nil {
 			preview.Set(err.Error())
@@ -75,7 +77,7 @@ func numberingFields(label, ending string, busy *ui.Signal[bool]) func() numberi
 	labeledInput(label+"起始序号", start).Disabled(busy)
 	labeledInput(label+"补零位数", width).Disabled(busy)
 	labeledInput(label+"后缀", suffix).Disabled(busy)
-	ui.Checkbox(skip, label+"跳过含 4 的序号").Disabled(busy)
+	ui.Switch(skip, label+"跳过含 4 的序号").Disabled(busy)
 	return func() numberingRule {
 		return numberingRule{prefix.Get(), start.Get(), width.Get(), suffix.Get(), skip.Get()}
 	}
