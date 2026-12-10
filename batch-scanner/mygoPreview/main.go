@@ -49,7 +49,7 @@ func nextSlot(w *workbook) int {
 	return slices.IndexFunc(w.slots, func(s slot) bool { return s.code == "" })
 }
 
-func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
+func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool) {
 	tables := ui.NewSignalFunc([]savedTable(nil), nil)
 	selected := ui.NewSignal(-1)
 	ready := ui.NewSignal(false)
@@ -60,6 +60,20 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 	deleteID := ui.NewSignal("")
 	var store tableStore
 	var scanned string
+	cameraPosition := ui.NewSignal[*scanPosition](nil)
+	continuing := ui.NewSignal(false)
+	capturing := ui.NewSignal(false)
+	closeCamera := func() {
+		if cameraPosition.Get() != nil {
+			cameraPosition.Set(nil)
+			status.Set("已关闭相机")
+		}
+	}
+	ui.Effect(func() {
+		if !visible() {
+			closeCamera()
+		}
+	})
 	view := ui.Current()
 
 	run := func(pending string, operation func() (string, error), apply func(string)) {
@@ -82,12 +96,15 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 	}
 
 	selectTable := func(index int, w *workbook) {
+		closeCamera()
+		continuing.Set(false)
 		current.Set(w)
 		selected.Set(index)
 		scanned = ""
 		code.Set("")
 	}
 	addTable := func(pending string, load func() (*workbook, error)) {
+		closeCamera()
 		var imported *workbook
 		var updated []savedTable
 		existing := tables.Get()
@@ -111,6 +128,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 		})
 	}
 	openTable := func(index int) {
+		closeCamera()
 		table := tables.Get()[index]
 		var w *workbook
 		run("正在读取表格", func() (string, error) {
@@ -169,7 +187,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 			return raw, nil
 		}, applyScan)
 	}
-	changeRegistration := func(index int, value, raw, message string, timestamp int64) {
+	changeRegistration := func(index int, value, raw, message string, timestamp int64, fromCamera bool) {
 		tableIndex := selected.Get()
 		updated := updateSlot(tables.Get(), tableIndex, index, value, raw, timestamp)
 		next := *current.Get()
@@ -181,25 +199,28 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 		}, func(string) {
 			tables.Set(updated)
 			selectTable(tableIndex, &next)
+			continuing.Set(fromCamera && visible() && nextSlot(&next) >= 0)
 			status.Set(message)
 		})
 	}
-	confirm := func() {
-		w := current.Get()
-		index := nextSlot(w)
-		value := strings.TrimSpace(code.Get())
-		if busy.Get() || index < 0 || value == "" {
+	confirmRegistration := func(w *workbook, index int, value, raw string, fromCamera bool) {
+		if !visible() || busy.Get() || index < 0 || value == "" {
 			return
 		}
 		if slices.ContainsFunc(w.slots, func(s slot) bool { return s.code == value }) {
 			status.Set("该设备编码已在当前表格中")
 			return
 		}
+		changeRegistration(index, value, raw, fmt.Sprintf("已填入第 %d 行：%s", w.slots[index].row, value), time.Now().UnixMilli(), fromCamera)
+	}
+	confirm := func() {
+		w := current.Get()
+		value := strings.TrimSpace(code.Get())
 		raw := value
 		if scanned != "" && deviceCode(scanned) == value {
 			raw = scanned
 		}
-		changeRegistration(index, value, raw, fmt.Sprintf("已填入第 %d 行：%s", w.slots[index].row, value), time.Now().UnixMilli())
+		confirmRegistration(w, nextSlot(w), value, raw, false)
 	}
 	undo := func() {
 		index := selected.Get()
@@ -211,7 +232,8 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 			status.Set("没有可撤销的登记")
 			return
 		}
-		changeRegistration(last, "", "", "已撤销上一条登记", 0)
+		closeCamera()
+		changeRegistration(last, "", "", "已撤销上一条登记", 0, false)
 	}
 	deleteTable := func() {
 		index := selected.Get()
@@ -219,6 +241,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 		if busy.Get() || index < 0 || deleteID.Get() != existing[index].ID {
 			return
 		}
+		closeCamera()
 		id := existing[index].ID
 		updated := slices.Delete(slices.Clone(existing), index, index+1)
 		run("正在删除表格", func() (string, error) {
@@ -242,6 +265,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 		if w == nil {
 			return
 		}
+		closeCamera()
 		run("正在生成并重读导出文件", func() (string, error) {
 			saved, err := saveWorkbook(w, share, downloads)
 			if err != nil {
@@ -265,52 +289,76 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 		})
 	}
 	unavailable := func() bool { return busy.Get() || nextSlot(current.Get()) < 0 }
-	cameraOpen := ui.NewSignal(false)
-	cameraScanDialog(window, cameraOpen, busy, status, applyScan)
 
 	pageTitle("入库")
 	caption(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
-	sectionCard("当前表格", func() {
-		cardTitle(func() string {
-			if w := current.Get(); w != nil {
-				filled := 0
-				for _, slot := range w.slots {
-					if slot.code != "" {
-						filled++
+	ui.Show(func() bool { return cameraPosition.Get() == nil && !continuing.Get() }, func() {
+		sectionCard("当前表格", func() {
+			cardTitle(func() string {
+				if w := current.Get(); w != nil {
+					filled := 0
+					for _, slot := range w.slots {
+						if slot.code != "" {
+							filled++
+						}
 					}
+					return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
 				}
-				return fmt.Sprintf("%s\n%s · 已登记 %d / %d", w.name, w.sheet, filled, len(w.slots))
-			}
-			return "尚未导入表格"
-		})
-		caption(func() string {
-			w := current.Get()
-			if index := nextSlot(w); index >= 0 {
-				slot := w.slots[index]
-				return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
-			}
-			if w != nil {
-				return "所有位置已填满"
-			}
-			return ""
+				return "尚未导入表格"
+			})
+			caption(func() string {
+				w := current.Get()
+				if index := nextSlot(w); index >= 0 {
+					slot := w.slots[index]
+					return fmt.Sprintf("下一位置 · 第 %d 行 · %s", slot.row, strings.TrimSpace(slot.room+" "+slot.bed))
+				}
+				if w != nil {
+					return "所有位置已填满"
+				}
+				return ""
+			})
 		})
 	})
 	sectionCard("扫码登记", func() {
-		primaryAction("扫描二维码").Disabled(unavailable).OnClick(func() {
-			if !unavailable() {
-				busy.Set(true)
-				cameraOpen.Set(true)
+		ui.Show(func() bool { return cameraPosition.Get() == nil }, func() {
+			startCamera := func() {
+				if !unavailable() && visible() {
+					w := current.Get()
+					status.Set("正在准备相机…")
+					cameraPosition.Set(&scanPosition{table: w, index: nextSlot(w)})
+				}
 			}
+			ui.Show(continuing, func() {
+				w := current.Get()
+				position := scanPosition{table: w, index: nextSlot(w)}
+				cardTitle(position.label())
+				primaryAction("扫描下一条").Disabled(unavailable).OnClick(startCamera)
+			}, func() {
+				primaryAction("扫描二维码").Disabled(unavailable).OnClick(startCamera)
+			})
+			action("从图片识别二维码").Disabled(unavailable).OnClick(doScanImage)
+			ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
+			action("确认填入").Disabled(func() bool {
+				return unavailable() || strings.TrimSpace(code.Get()) == ""
+			}).OnClick(confirm)
 		})
-		action("从图片识别二维码").Disabled(unavailable).OnClick(doScanImage)
-		ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
-		action("确认填入").Disabled(func() bool {
-			return unavailable() || strings.TrimSpace(code.Get()) == ""
-		}).OnClick(confirm)
+		ui.Show(func() bool {
+			return visible() && cameraPosition.Get().matches(current.Get())
+		}, func() {
+			position := cameraPosition.Get()
+			active := func() bool {
+				return visible() && cameraPosition.Get() == position && position.matches(current.Get())
+			}
+			cameraScanPanel(window, position, active, capturing, busy, status, closeCamera, func(raw string) {
+				if active() {
+					confirmRegistration(position.table, position.index, deviceCode(raw), raw, true)
+				}
+			})
+		})
+		caption(status)
 		quietAction("撤销上一条").Disabled(func() bool {
 			return busy.Get() || selected.Get() < 0 || lastRegistration(tables.Get()[selected.Get()]) < 0
 		}).OnClick(undo)
-		caption(status)
 	})
 	sectionCard("表格管理", func() {
 		ui.Show(func() bool { return !ready.Get() && !busy.Get() }, func() {

@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,83 +15,164 @@ import (
 	"wanchun.local/mygo-preview/internal/scanner"
 )
 
-func cameraScanDialog(window func() *mygo.Window, open, busy *ui.Signal[bool], status *ui.Signal[string], apply func(string)) {
-	ui.DialogBase(open, func(_, panel ui.Element) {
-		view := ui.Current()
-		preview := ui.NewSignal[*camera.Camera](nil)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		closed, finished := false, false
-		var cam *camera.Camera
-		active := func() bool { return !closed && !finished && open.Get() }
-		ui.OnCleanup(func() {
-			closed = true
-			cancel()
-			if cam != nil {
-				cam.Destroy()
-			}
-			busy.Set(false)
-			if !finished {
-				status.Set("已取消扫码")
-			}
-		})
-		fail := func(err error) {
-			finished = true
-			if errors.Is(err, errors.ErrUnsupported) {
-				status.Set("当前设备不支持实时扫码，可从图片识别")
-			} else {
-				status.Set(fmt.Sprintf("无法打开相机：%v", err))
-			}
-			open.Set(false)
+type scanPosition struct {
+	table *workbook
+	index int
+}
+
+func (p *scanPosition) matches(table *workbook) bool {
+	return p != nil && p.table == table && p.index >= 0 && p.index == nextSlot(table)
+}
+
+func (p *scanPosition) label() string {
+	slot := p.table.slots[p.index]
+	label := fmt.Sprintf("第 %d 行 · 第 %d/%d 项\n房间 %s", slot.row, p.index+1, len(p.table.slots), slot.room)
+	if slot.bed != "" {
+		label += " · 床位 " + slot.bed
+	}
+	if slot.device != "" {
+		label += "\n设备 " + slot.device
+	}
+	return label
+}
+
+func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active func() bool,
+	capturing, busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(string),
+) {
+	view := ui.Current()
+	preview := ui.NewSignal[*camera.Camera](nil)
+	candidate := ui.NewSignal("")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	var cam *camera.Camera
+	closed := false
+	ui.OnCleanup(func() {
+		closed = true
+		cancel()
+		if cam != nil {
+			cam.Destroy()
 		}
-
-		panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(16), s.Gap(12))
-		pageTitle("扫描二维码")
-		ui.Show(func() bool { return preview.Get() == nil }, func() { caption("正在准备相机…") })
-		ui.Show(func() bool { return preview.Get() != nil }, func() {
-			ui.WebView(preview.Get()).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-			caption("将二维码对准相机。若没有画面，可关闭后重试，或从图片识别。")
+	})
+	canAccept := func() bool {
+		return !closed && active() && !busy.Get() && candidate.Get() == ""
+	}
+	accept := func(raw string) {
+		value := deviceCode(raw)
+		if !canAccept() || value == "" {
+			return
+		}
+		if slices.ContainsFunc(position.table.slots, func(s slot) bool { return s.code == value }) {
+			status.Set("该设备编码已在当前表格中，请对准下一台设备")
+			return
+		}
+		candidate.Set(strings.TrimSpace(raw))
+		status.Set("请核对位置与编码后确认")
+	}
+	capture := func() {
+		if cam == nil || !canAccept() || capturing.Get() {
+			return
+		}
+		c := cam
+		capturing.Set(true)
+		status.Set("正在拍照识码…")
+		finished := false
+		timeout := time.AfterFunc(25*time.Second, func() {
+			view.Post(func() {
+				if finished {
+					return
+				}
+				finished = true
+				capturing.Set(false)
+				if !closed && active() {
+					closePanel()
+					status.Set("拍照识码超时，已关闭相机。可重新扫码或从图片识别。")
+				}
+			})
 		})
-		action("关闭相机").OnClick(func() { open.Set(false) })
-
 		go func() {
-			err := errors.ErrUnsupported
-			if runtime.GOOS == "android" {
-				err = scanner.RequestCameraAccess(ctx)
+			// Wait for the SDK reply even after closing the panel so the returned
+			// JPEG can still be removed. Camera destruction unbinds ImageCapture.
+			path, err := c.TakePhoto(context.Background())
+			var raw string
+			if err == nil {
+				raw, err = scanner.ReadCameraPhoto(context.Background(), path)
 			}
 			view.Post(func() {
-				if !active() {
+				if finished {
+					return
+				}
+				finished = true
+				timeout.Stop()
+				capturing.Set(false)
+				if !canAccept() {
 					return
 				}
 				if err != nil {
-					fail(err)
+					status.Set(fmt.Sprintf("拍照识码失败：%v。请靠近后重试，或关闭相机后从图片识别。", err))
 					return
 				}
-				c, err := camera.New(window(), camera.Options{OnCode: func(code camera.Code) {
-					raw := strings.TrimSpace(code.Text)
-					if raw == "" {
-						return
-					}
-					view.Post(func() {
-						if active() {
-							finished = true
-							apply(raw)
-							open.Set(false)
-						}
-					})
-				}})
-				if !active() {
-					if c != nil {
-						c.Destroy()
-					}
-					return
-				}
-				if err != nil {
-					fail(err)
-					return
-				}
-				cam = c
-				preview.Set(c)
+				accept(raw)
 			})
 		}()
+	}
+
+	cardTitle(position.label())
+	ui.Show(func() bool { return preview.Get() != nil }, func() {
+		ui.WebView(preview.Get()).Style(s.Width(s.Fill), s.Height(160))
 	})
+	ui.Show(func() bool { return candidate.Get() != "" }, func() {
+		ui.Text(func() string { return "识别结果 " + deviceCode(candidate.Get()) }).Style(s.BreakAll(true))
+	})
+	actionPair(func() ui.Element {
+		return quietAction("关闭相机").OnClick(closePanel)
+	}, func() ui.Element {
+		return action("拍照识码").Disabled(func() bool {
+			return preview.Get() == nil || capturing.Get() || busy.Get() || candidate.Get() != ""
+		}).OnClick(capture)
+	})
+	ui.Show(func() bool { return candidate.Get() != "" }, func() {
+		actionPair(func() ui.Element {
+			return quietAction("重新识别").Disabled(busy).OnClick(func() {
+				candidate.Set("")
+				status.Set("请移开旧码后重新对准，也可拍照识码")
+			})
+		}, func() ui.Element {
+			return primaryAction("确认填入").Disabled(busy).OnClick(func() {
+				if !closed && active() && !busy.Get() {
+					confirm(candidate.Get())
+				}
+			})
+		})
+	})
+
+	go func() {
+		err := scanner.RequestCameraAccess(ctx)
+		view.Post(func() {
+			if closed || !active() {
+				return
+			}
+			if err != nil {
+				closePanel()
+				status.Set(fmt.Sprintf("无法打开相机：%v。可从图片识别。", err))
+				return
+			}
+			c, err := camera.New(window(), camera.Options{OnCode: func(code camera.Code) {
+				if capturing.Get() {
+					return
+				}
+				view.Post(func() {
+					if !capturing.Get() {
+						accept(code.Text)
+					}
+				})
+			}})
+			if err != nil {
+				closePanel()
+				status.Set(fmt.Sprintf("无法打开相机：%v。可从图片识别。", err))
+				return
+			}
+			cam = c
+			preview.Set(c)
+			status.Set("请对准单个二维码。实时未读出时，可点拍照识码。")
+		})
+	}()
 }

@@ -21,3 +21,10 @@ func ReadImage(ctx context.Context) (string, error) {
 	err := native.Call(ctx, "scanImage", nil, &result)
 	return result.Text, err
 }
+
+// ReadCameraPhoto decodes and removes a JPEG returned by the official camera.
+func ReadCameraPhoto(ctx context.Context, path string) (string, error) {
+	var result scanReply
+	err := native.Call(ctx, "scanCameraPhoto", map[string]string{"path": path}, &result)
+	return result.Text, err
+}

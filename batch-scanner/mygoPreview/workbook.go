@@ -158,7 +158,7 @@ func openZIP(data []byte) (*zip.Reader, map[string]*zip.File, error) {
 
 type slot struct {
 	row, column        int
-	room, bed          string
+	room, bed, device  string
 	code, originalCode string
 	changed            bool
 }
@@ -309,12 +309,12 @@ func readSlots(data *element, shared []string) []slot {
 		order = append(order, row)
 	}
 	slices.Sort(order)
-	var header, roomColumn, bedColumn, codeColumn int
+	var header, roomColumn, bedColumn, codeColumn, typeColumn, labelColumn int
 	for _, row := range order {
 		if row > 20 {
 			break
 		}
-		roomColumn, bedColumn, codeColumn = 0, 0, 0
+		roomColumn, bedColumn, codeColumn, typeColumn, labelColumn = 0, 0, 0, 0, 0
 		for column, value := range rows[row] {
 			switch value {
 			case "房间号":
@@ -323,6 +323,10 @@ func readSlots(data *element, shared []string) []slot {
 				bedColumn = max(bedColumn, column)
 			case "设备编码", "设备编号":
 				codeColumn = max(codeColumn, column)
+			case "设备类型", "设备型号":
+				typeColumn = max(typeColumn, column)
+			case "设备名称", "设备标识":
+				labelColumn = max(labelColumn, column)
 			}
 		}
 		if roomColumn != 0 && codeColumn != 0 {
@@ -347,7 +351,8 @@ func readSlots(data *element, shared []string) []slot {
 		if room == "" || (bedColumn > 0 && bed == "") || (bedColumn == 0 && roomCell == "") {
 			continue
 		}
-		slots = append(slots, slot{row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn], originalCode: cells[codeColumn]})
+		device := strings.TrimSpace(cells[typeColumn] + " " + cells[labelColumn])
+		slots = append(slots, slot{device: device, row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn], originalCode: cells[codeColumn]})
 	}
 	return slots
 }

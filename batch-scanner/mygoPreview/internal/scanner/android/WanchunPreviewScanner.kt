@@ -16,6 +16,8 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 private const val REPLY_TEXT = "text"
 
@@ -25,7 +27,7 @@ private fun qrScanner(): BarcodeScanner = BarcodeScanning.getClient(
 
 /** The non-blank texts of the codes ML Kit found in [image], or null when it could not read it. */
 private fun mlKitCodes(scanner: BarcodeScanner, image: InputImage): Set<String>? = try {
-    Tasks.await(scanner.process(image))
+    Tasks.await(scanner.process(image), 10, TimeUnit.SECONDS)
         .mapNotNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
         .toSet()
 } catch (_: Exception) {
@@ -36,6 +38,7 @@ class WanchunPreviewScanner : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
             "scanImage" -> pickImage(reply)
+            "scanCameraPhoto" -> scanCameraPhoto(args.optString("path"), reply)
             "requestCameraAccess" -> requestCameraAccess(reply)
             else -> reply.failure(PluginFailure("NoMethod", method))
         }
@@ -71,12 +74,7 @@ class WanchunPreviewScanner : MyGoPlugin {
                 } else {
                     Thread {
                         try {
-                            val codes = imageCodes(activity, resolver, uri)
-                            when (codes.size) {
-                                1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single()))
-                                0 -> reply.failure(PluginFailure("NoCode", "图片中未识别到二维码"))
-                                else -> reply.failure(PluginFailure("MultipleCodes", "图片中有多个二维码，请只保留一个"))
-                            }
+                            replyCodes(imageCodes(activity, resolver, uri), reply, "图片中")
                         } catch (_: Exception) {
                             reply.failure(PluginFailure("ImageReadFailed", "无法读取所选图片"))
                         }
@@ -97,12 +95,42 @@ class WanchunPreviewScanner : MyGoPlugin {
         }
     }
 
-    private fun imageCodes(activity: Activity, resolver: android.content.ContentResolver, uri: Uri): Set<String> {
+    private fun scanCameraPhoto(path: String, reply: PluginReply) {
+        Thread {
+            try {
+                val context = PluginHost.context
+                val file = File(path)
+                // The official Android camera writes cacheDir/<nanoTime>.jpg.
+                require(file.isAbsolute && file.name.matches(Regex("-?[0-9]+[.]jpg")))
+                val expected = File(context.cacheDir.canonicalFile, file.name)
+                require(file.canonicalFile == expected)
+                val codes = try {
+                    require(expected.isFile)
+                    imageCodes(context, context.contentResolver, Uri.fromFile(expected))
+                } finally {
+                    expected.delete()
+                }
+                replyCodes(codes, reply, "照片中")
+            } catch (_: Exception) {
+                reply.failure(PluginFailure("ImageReadFailed", "无法读取相机照片"))
+            }
+        }.start()
+    }
+
+    private fun replyCodes(codes: Set<String>, reply: PluginReply, source: String) {
+        when (codes.size) {
+            1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single()))
+            0 -> reply.failure(PluginFailure("NoCode", "${source}未识别到二维码"))
+            else -> reply.failure(PluginFailure("MultipleCodes", "${source}有多个二维码，请只保留一个"))
+        }
+    }
+
+    private fun imageCodes(context: android.content.Context, resolver: android.content.ContentResolver, uri: Uri): Set<String> {
         val scanner = qrScanner()
         try {
             // ML Kit reads the file as it is, with whatever orientation it has.
             val image = try {
-                InputImage.fromFilePath(activity, uri)
+                InputImage.fromFilePath(context, uri)
             } catch (_: Exception) {
                 null
             }

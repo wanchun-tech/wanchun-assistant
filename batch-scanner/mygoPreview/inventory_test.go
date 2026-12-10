@@ -74,6 +74,25 @@ func TestDeviceCode(t *testing.T) {
 	}
 }
 
+func TestScanPositionExpiresWhenTargetChanges(t *testing.T) {
+	w := &workbook{slots: []slot{
+		{row: 4, room: "302", bed: "02", device: "床旁终端"},
+		{row: 5, room: "302", bed: "03"},
+	}}
+	position := &scanPosition{table: w, index: 0}
+	if !position.matches(w) || position.label() != "第 4 行 · 第 1/2 项\n房间 302 · 床位 02\n设备 床旁终端" {
+		t.Fatalf("unexpected scan position: %s", position.label())
+	}
+	other := *w
+	if position.matches(&other) || position.matches(nil) {
+		t.Fatal("scan position survived a table change")
+	}
+	w.slots[0].code = "000042"
+	if position.matches(w) {
+		t.Fatal("scan position survived filling its slot")
+	}
+}
+
 func TestExportName(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
 		{" 原始:表.XLSX", "原始_表-已填写.xlsx"},

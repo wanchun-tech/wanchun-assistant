@@ -77,8 +77,9 @@ func appView(window func() *mygo.Window) {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Hidden keeps each panel's elements and lifecycle intact when switching.
-		tabPage(func() bool { return selected.Get() == inventory }, room, func() {
-			inventoryView(window, current)
+		inventoryVisible := func() bool { return selected.Get() == inventory }
+		tabPage(inventoryVisible, room, func() {
+			inventoryView(window, current, inventoryVisible)
 		})
 		networkVisible := func() bool { return selected.Get() == network }
 		tabPage(networkVisible, room, func() {
