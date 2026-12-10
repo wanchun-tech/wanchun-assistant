@@ -18,7 +18,7 @@
 ## 批量入库
 
 ### 手机 App（离线）
-1. 把 `.xlsx` 传到手机，打开 App →「批量入库」→「导入」选表；可导入多份并切换。
+1. 把 `.xlsx` 传到手机，打开 App →「入库」页 →「导入」选表；可导入多份并切换。
 2. 确认房间和床位后用摄像头扫码（或拍照 / 手动输入），「确认填入」保存到手机，重新打开可继续。
 3. 「分享」直接调起系统分享面板（微信、邮件、文件管理器），或「导出」选择保存位置。
 
@@ -61,10 +61,11 @@ USB 连接可用 `adb reverse` 把电脑端口映射到手机 `127.0.0.1`，这�
 
 ## 安装
 
-App 安装包在本仓库 [Releases](../../releases) 下载（`wanchun-assistant-v*.apk`，GitHub 会把中文附件名存成 ASCII），支持 Android 8.0 及以上。传到手机安装；或用 USB 调试连接电脑，把 APK 放到项目根目录后双击 `安装万椿设备调试助手.cmd`。
+App 安装包在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 下载（附件名 `wanchun-assistant-mygo-arm64-v8a.apk`），支持 Android 8.0 及以上。传到手机安装；或用 USB 调试连接电脑，把 APK 放到项目根目录后双击 `安装万椿设备调试助手.cmd`。
 
-当前版本 0.6.0（versionCode 7）：界面与状态全部迁到 Native Shell（TSX 原生渲染，不用 WebView），
-包名与数据格式不变，可直接覆盖升级 0.5.1。
+当前版本 0.7.11（构建号 711），MyGo 版：底部两个页签「入库」「配网」，0.7.9 起界面改为澎湃OS 4 风格，
+包名 `com.piliang.batch` 与数据格式不变，可直接覆盖升级旧版。应用内更新走 GitHub Releases 和内置加速源。
+蓝牙配网和相机扫码还没有真机验证，建议先拿 1–2 台设备试。
 
 ## 目录结构
 
