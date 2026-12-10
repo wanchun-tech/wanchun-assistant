@@ -81,7 +81,7 @@ pub(crate) fn update_bar() -> impl IntoElement {
                     notice.set("已是当前通道的最新版本".to_owned());
                 }
                 Ok(UpdateResult::RateLimited) if show_feedback.get() => {
-                    notice.set("Gitee 请求受限，请稍后重试".to_owned());
+                    notice.set("GitHub 请求受限，请稍后重试".to_owned());
                 }
                 Ok(UpdateResult::Available {
                     version,

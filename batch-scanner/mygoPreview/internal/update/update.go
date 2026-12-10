@@ -21,10 +21,13 @@ func Run(ctx context.Context, install bool) (Result, error) {
 	return result, err
 }
 
-func Progress(ctx context.Context, cancel bool) (int, error) {
-	var result struct {
-		Percent int `json:"percent"`
-	}
+type ProgressResult struct {
+	Percent int    `json:"percent"`
+	Source  string `json:"source"`
+}
+
+func Progress(ctx context.Context, cancel bool) (ProgressResult, error) {
+	var result ProgressResult
 	err := mygo.Native(plugin).Call(ctx, "progress", map[string]bool{"cancel": cancel}, &result)
-	return result.Percent, err
+	return result, err
 }

@@ -34,6 +34,6 @@ go test -v workbook.go export.go qr.go create_workbook.go store.go store_test.go
 - 入库使用 `files/offline_tables/index.json` 与不可变的 `sources/<id>.xlsx`，先保存源文件，再原子替换索引。损坏的索引移到同目录的 index.json.broken，之后可重新导入和建表。再次损坏时给备份加时间戳，原始 XLSX 保留。文件读取或者备份失败会显示错误。并装时 Android 按包名隔离数据。如需验证旧数据，请将脱敏索引及对应源文件放进隔离测试安装的私有目录。
 - Android 文件导入在读取提供方数据时执行 32 MiB 上限，XLSX 内单个已解压部件上限 16 MiB。若插入编码会移动后续未标明单元格坐标的列，导出会提示用 Excel 另存工作簿后重试。支持 SAF 保存和 Android 10 起的「保存到下载」，均从写入位置重读并校验字节。可以重新打开应用保存的下载文件，分享走系统分享界面。可以逐次使用原生扫码页或从系统选择一张图片，结果需确认后写入。
 - 配网支持内置和粘贴清单、按编码、类型、楼层和房间筛选，支持位置标签、单台和并发 1–5、逐台进度、失败重试、取消、单独保存设置，以及分页查看和清空历史。只为此次发现且地址明确的设备配网。Wi-Fi 输入及持久化都在 Android 私有存储，沿用旧 Rust 配网 JSON 并可读旧 Kotlin SharedPreferences。通过确认框读取当前 Wi-Fi。真机应复验各 Android 版本的精确定位和附近设备权限、相机、Wi-Fi 与 GATT。
-- 正式 ARM64 版启动时检查既有 Gitee 通道，也可手动检查。更新桥复用 [旧版清单与安装校验](../rustApp/安卓更新接入方案.md)。GitHub Release 附件和 Gitee 客户端清单分别维护。覆盖升级时按 [基线的兼容步骤](../../docs/mygo-regression-baseline.md) 核对旧表、登记进度及配网历史。
+- 正式 ARM64 版启动时检查 GitHub Releases 渠道，也可手动检查。更新桥复用 [GitHub 清单与安装校验](../rustApp/安卓更新接入方案.md)：清单优先走 GitHub API，被限流时改用发行页跳转；下载时对内置的直连与公益加速源测速并从最快的源开始，失败的源自动换下一个。旧的 Gitee 渠道不再读取。覆盖升级时按 [基线的兼容步骤](../../docs/mygo-regression-baseline.md) 核对旧表、登记进度及配网历史。
 
 [MyGo 固定版本](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.6) · [Android 构建说明](https://mygo.run/docs/mobile/building)

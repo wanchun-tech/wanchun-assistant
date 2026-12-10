@@ -10,11 +10,19 @@ import (
 	"wanchun.local/mygo-preview/internal/update"
 )
 
+func rateLimitedNotice(message string) string {
+	if message != "" {
+		return message
+	}
+	return "GitHub 请求受限，请稍后重试"
+}
+
 func updateBar(view *ui.Context) func() {
 	available := ui.NewSignal(update.Result{})
 	notice := ui.NewSignal("")
 	busy := ui.NewSignal(false)
 	progress := ui.NewSignal(-1)
+	source := ui.NewSignal("")
 	cancelling := ui.NewSignal(false)
 	reportFeedback := ui.NewSignal(false)
 
@@ -53,9 +61,12 @@ func updateBar(view *ui.Context) func() {
 						case <-pollCtx.Done():
 							return
 						case <-ticker.C:
-							percent, err := update.Progress(pollCtx, false)
+							current, err := update.Progress(pollCtx, false)
 							if err == nil {
-								view.Post(func() { progress.Set(percent) })
+								view.Post(func() {
+									progress.Set(current.Percent)
+									source.Set(current.Source)
+								})
 							}
 						}
 					}
@@ -65,12 +76,13 @@ func updateBar(view *ui.Context) func() {
 				<-stopped
 				view.Post(func() {
 					progress.Set(-1)
+					source.Set("")
 					cancelling.Set(false)
 					busy.Set(false)
 					if err != nil {
 						notice.Set(fmt.Sprintf("安装更新失败：%v", err))
 					} else if result.Status == "rate_limited" {
-						notice.Set("Gitee 请求受限，请稍后重试")
+						notice.Set(rateLimitedNotice(result.Message))
 					} else {
 						notice.Set(result.Message)
 					}
@@ -99,7 +111,7 @@ func updateBar(view *ui.Context) func() {
 				case result.Status == "unsupported":
 					notice.Set("应用内更新适用于正式 ARM64 版")
 				case result.Status == "rate_limited":
-					notice.Set("Gitee 请求受限，请稍后重试")
+					notice.Set(rateLimitedNotice(result.Message))
 				default:
 					notice.Set("安卓更新状态无效")
 				}
@@ -117,6 +129,9 @@ func updateBar(view *ui.Context) func() {
 					return "正在取消下载…"
 				}
 				if percent := progress.Get(); percent >= 0 {
+					if host := source.Get(); host != "" {
+						return fmt.Sprintf("正在下载并校验更新 %d%%（%s）", percent, host)
+					}
 					return fmt.Sprintf("正在下载并校验更新 %d%%", percent)
 				}
 				return notice.Get()
@@ -134,8 +149,8 @@ func updateBar(view *ui.Context) func() {
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					defer cancel()
-					percent, err := update.Progress(ctx, true)
-					if err != nil || percent < 0 {
+					current, err := update.Progress(ctx, true)
+					if err != nil || current.Percent < 0 {
 						view.Post(func() { cancelling.Set(false) })
 					}
 				}()

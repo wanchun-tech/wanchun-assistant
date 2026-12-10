@@ -8,7 +8,11 @@ import org.json.JSONObject
 class WanchunUpdate : MyGoPlugin {
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
-            "progress" -> reply.success(JSONObject().put("percent", AndroidUpdate.downloadProgress(args.optBoolean("cancel"))))
+            "progress" -> reply.success(
+                JSONObject()
+                    .put("percent", AndroidUpdate.downloadProgress(args.optBoolean("cancel")))
+                    .put("source", AndroidUpdate.downloadSource())
+            )
             "update" -> {
                 val activity = PluginHost.activity
                 if (activity == null) {
