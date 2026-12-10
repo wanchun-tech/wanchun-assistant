@@ -1,9 +1,34 @@
 package main
 
 import (
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// tabBarHeight is the height of the tab bar above the system navigation
+// bar, which it continues behind.
+const tabBarHeight = 64
+
+// keyboardInset is the bottom inset from which the keyboard is up and the
+// tab bar hides.
+const keyboardInset = 120
+
+// tabBarMaterial is the glass of the tab bar: what the pages scroll under
+// it shows through it, blurred. Of the plugin's materials, Blur was the one
+// that read as glass on Android: Glass frosts as much and bends what is
+// near the bar's ends, which a bar along the window's edge has no use for,
+// and ScrollEdge Hard lays the background over what shows through so
+// little of the content is left to see.
+func tabBarMaterial() ui.Material {
+	return glass.Blur{Radius: 20}
+}
+
+// tabBarTint is the white veil over the blur, which keeps the labels
+// readable over dark content.
+func tabBarTint() s.Color {
+	return s.RGBA(255, 255, 255, 0.35)
+}
 
 var (
 	surfaceTint   = s.Hex("#F6F6F9")
@@ -40,13 +65,22 @@ func appView() {
 	)
 	selected := ui.NewSignal(inventory)
 	current := ui.NewSignal[*workbook](nil)
+	safe := ui.Current().SafeArea()
+	// The bar floats over the pages, which scroll under it: they end with
+	// as much room as it covers, and none while the keyboard hides it.
+	room := func() float32 {
+		if safe.Get().Bottom > keyboardInset {
+			return 16
+		}
+		return 16 + tabBarHeight + safe.Get().Bottom
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Hidden keeps each panel's elements and lifecycle intact when switching.
-		tabPage(func() bool { return selected.Get() == inventory }, func() {
+		tabPage(func() bool { return selected.Get() == inventory }, room, func() {
 			inventoryView(current)
 		})
 		networkVisible := func() bool { return selected.Get() == network }
-		tabPage(networkVisible, func() {
+		tabPage(networkVisible, room, func() {
 			deviceTools(func() []string {
 				var codes []string
 				if w := current.Get(); w != nil {
@@ -57,56 +91,59 @@ func appView() {
 				return codes
 			}, networkVisible)
 		})
-		tabPage(func() bool { return selected.Get() == settings }, func() {
+		tabPage(func() bool { return selected.Get() == settings }, room, func() {
 			settingsView()
 		})
-		bottomTabs(selected)
+		bottomTabs(selected, safe)
 	})
 }
 
-func tabPage(visible func() bool, content func()) {
+func tabPage(visible func() bool, bottom func() float32, content func()) {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 		Role(ui.RoleTabPanel).Hidden(func() bool { return !visible() }).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16)).Children(content)
+		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16), s.PaddingBottom(bottom)).Children(content)
 	})
 }
 
-func bottomTabs(selected *ui.Signal[int]) {
-	safe := ui.Current().SafeArea()
-	glass := s.RGBA(255, 255, 255, 0.88)
-	// The Android tab bar uses a flat translucent fill to avoid a backdrop pass.
-	ui.Row().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > 120 }).
-		Style(s.Width(s.Fill), s.NoShrink(true), s.Background(glass),
-			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Hex("#E9E9EE"))).Children(func() {
-		// MyGo already insets the layout. Continue the bar's color behind the system navigation.
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(s.Percent(100)),
-			s.Height(func() float32 { return safe.Get().Bottom }), s.Background(glass))
-		for i, item := range []struct {
-			label string
-			icon  *ui.SVG
-		}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
-			active := func() bool { return selected.Get() == i }
-			color := func() s.Color {
-				if active() {
-					return s.Palette.Accent
+func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets]) {
+	// The bar floats over the pages, which scroll under it and show through
+	// it blurred, and continues behind the system navigation bar: MyGo
+	// already insets the layout.
+	ui.Box().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > keyboardInset }).
+		Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+			s.Height(func() float32 { return tabBarHeight + safe.Get().Bottom }),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Hex("#E9E9EE"))).
+		Material(tabBarMaterial()).Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Background(tabBarTint()))
+		ui.Row().Style(s.Width(s.Fill), s.Height(tabBarHeight)).Children(func() {
+			for i, item := range []struct {
+				label string
+				icon  *ui.SVG
+			}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
+				active := func() bool { return selected.Get() == i }
+				color := func() s.Color {
+					if active() {
+						return s.Palette.Accent
+					}
+					return s.Palette.TextMuted
 				}
-				return s.Palette.TextMuted
-			}
-			ui.Column().Role(ui.RoleTab).Label(item.label).Checked(active).OnClick(func() { selected.Set(i) }).
-				Style(s.Grow(1), s.Basis(0), s.Height(64), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).
-				Children(func() {
-					ui.Row().Style(s.Width(56), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color {
-							if active() {
-								return accentTint
-							}
-							return s.RGBA(255, 255, 255, 0)
-						})).Children(func() {
-						ui.Icon(item.icon).Style(s.Width(22), s.Height(22), s.TextColor(color))
+				ui.Column().Role(ui.RoleTab).Label(item.label).Checked(active).OnClick(func() { selected.Set(i) }).
+					Style(s.Grow(1), s.Basis(0), s.Height(tabBarHeight), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).
+					Children(func() {
+						ui.Row().Style(s.Width(56), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color {
+								if active() {
+									return accentTint
+								}
+								return s.RGBA(255, 255, 255, 0)
+							})).Children(func() {
+							ui.Icon(item.icon).Style(s.Width(22), s.Height(22), s.TextColor(color))
+						})
+						ui.Text(item.label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(color))
 					})
-					ui.Text(item.label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(color))
-				})
-		}
+			}
+		})
 	})
 }
 
