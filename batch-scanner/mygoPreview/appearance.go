@@ -7,28 +7,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// tabBarHeight is the height of the tab bar above the system navigation
-// bar, which it continues behind.
-const tabBarHeight = 64
+const (
+	tabBarHeight = 64
+	tabBarInset  = 20
+	tabBarGap    = 10
+	tabHeight    = 52
+)
 
 // keyboardInset is the bottom inset from which the keyboard is up and the
 // tab bar hides.
 const keyboardInset = 120
 
-// tabBarMaterial is the glass of the tab bar: what the pages scroll under
-// it shows through it, blurred. Of the plugin's materials, Blur was the one
-// that read as glass on Android: Glass frosts as much and bends what is
-// near the bar's ends, which a bar along the window's edge has no use for,
-// and ScrollEdge Hard lays the background over what shows through so
-// little of the content is left to see.
-func tabBarMaterial() ui.Material {
-	return glass.Blur{Radius: 20}
-}
+type tabBarGlass struct{ glass.Blur }
 
-// tabBarTint is the white veil over the blur, which keeps the labels
-// readable over dark content.
-func tabBarTint() s.Color {
-	return s.RGBA(255, 255, 255, 0.35)
+func (g tabBarGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	g.Blur.PaintMaterial(p, box, radii)
+	// Use the same rounded bounds for the white tint and the backdrop blur.
+	p.FillRadii(box, radii, s.RGBA(255, 255, 255, 0.65))
 }
 
 var (
@@ -67,14 +62,7 @@ func appView(window func() *mygo.Window) {
 	selected := ui.NewSignal(inventory)
 	current := ui.NewSignal[*workbook](nil)
 	safe := ui.Current().SafeArea()
-	// The bar floats over the pages, which scroll under it: they end with
-	// as much room as it covers, and none while the keyboard hides it.
-	room := func() float32 {
-		if safe.Get().Bottom > keyboardInset {
-			return 16
-		}
-		return 16 + tabBarHeight + safe.Get().Bottom
-	}
+	room := func() float32 { return tabPageBottom(safe.Get().Bottom) }
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Hidden keeps each panel's elements and lifecycle intact when switching.
 		inventoryVisible := func() bool { return selected.Get() == inventory }
@@ -100,6 +88,14 @@ func appView(window func() *mygo.Window) {
 	})
 }
 
+func tabPageBottom(inset float32) float32 {
+	// MyGo keeps the end of the scrolling content above the system inset.
+	if inset > keyboardInset {
+		return 16
+	}
+	return 16 + tabBarHeight + tabBarGap
+}
+
 func tabPage(visible func() bool, bottom func() float32, content func()) {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 		Role(ui.RoleTabPanel).Hidden(func() bool { return !visible() }).Children(func() {
@@ -108,44 +104,36 @@ func tabPage(visible func() bool, bottom func() float32, content func()) {
 }
 
 func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets]) {
-	// The bar floats over the pages, which scroll under it and show through
-	// it blurred, and continues behind the system navigation bar: MyGo
-	// already insets the layout.
-	ui.Box().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > keyboardInset }).
-		Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Height(func() float32 { return tabBarHeight + safe.Get().Bottom }),
-			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Hex("#E9E9EE"))).
-		Material(tabBarMaterial()).Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
-			s.Background(tabBarTint()))
-		ui.Row().Style(s.Width(s.Fill), s.Height(tabBarHeight)).Children(func() {
-			for i, item := range []struct {
-				label string
-				icon  *ui.SVG
-			}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
-				active := func() bool { return selected.Get() == i }
-				color := func() s.Color {
-					if active() {
-						return s.Palette.Accent
-					}
-					return s.Palette.TextMuted
+	// Absolute offsets are relative to the app column inside MyGo's safe area.
+	ui.Row().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > keyboardInset }).
+		Style(s.Position(s.Absolute), s.Left(tabBarInset), s.Right(tabBarInset), s.Bottom(tabBarGap),
+			s.Height(tabBarHeight), s.Radius(tabBarHeight/2), s.Align(s.Center),
+			s.Padding(0, 10), s.Gap(4), s.BorderWidth(1), s.BorderColor(s.RGBA(82, 98, 123, 0.23))).
+		Material(tabBarGlass{glass.Blur{Radius: 20}}).Children(func() {
+		for i, item := range []struct {
+			label string
+			icon  *ui.SVG
+		}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
+			active := func() bool { return selected.Get() == i }
+			color := func() s.Color {
+				if active() {
+					return s.Hex("#174989")
 				}
-				ui.Column().Role(ui.RoleTab).Label(item.label).Checked(active).OnClick(func() { selected.Set(i) }).
-					Style(s.Grow(1), s.Basis(0), s.Height(tabBarHeight), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).
-					Children(func() {
-						ui.Row().Style(s.Width(56), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(func() s.Color {
-								if active() {
-									return accentTint
-								}
-								return s.RGBA(255, 255, 255, 0)
-							})).Children(func() {
-							ui.Icon(item.icon).Style(s.Width(22), s.Height(22), s.TextColor(color))
-						})
-						ui.Text(item.label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(color))
-					})
+				return s.Hex("#283447")
 			}
-		})
+			ui.Column().Role(ui.RoleTab).Label(item.label).Checked(active).OnClick(func() { selected.Set(i) }).
+				Style(s.Grow(1), s.Basis(0), s.Height(tabHeight), s.Radius(tabHeight/2),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(3), s.Background(func() s.Color {
+						if active() {
+							return s.Hex("#D7E7FF")
+						}
+						return s.Transparent
+					})).
+				Children(func() {
+					ui.Icon(item.icon).Style(s.Width(21), s.Height(21), s.TextColor(color))
+					ui.Text(item.label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(color))
+				})
+		}
 	})
 }
 
