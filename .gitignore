@@ -15,14 +15,6 @@
 /server-error.log
 /data-service.pid
 
-# ── Python ──
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.venv/
-venv/
-.env
-
 # ── Android / Gradle ──
 batch-scanner/.gradle/
 batch-scanner/.kotlin/
