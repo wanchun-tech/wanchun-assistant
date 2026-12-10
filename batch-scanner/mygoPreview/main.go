@@ -31,9 +31,10 @@ func main() {
 		log.Fatal("万椿设备调试助手需要 Android")
 	}
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		var win *mygo.Window
+		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:   "万椿设备调试助手",
-			Content: ui.View(appView),
+			Content: ui.View(func() { appView(func() *mygo.Window { return win }) }),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -48,7 +49,7 @@ func nextSlot(w *workbook) int {
 	return slices.IndexFunc(w.slots, func(s slot) bool { return s.code == "" })
 }
 
-func inventoryView(current *ui.Signal[*workbook]) {
+func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook]) {
 	tables := ui.NewSignalFunc([]savedTable(nil), nil)
 	selected := ui.NewSignal(-1)
 	ready := ui.NewSignal(false)
@@ -145,31 +146,28 @@ func inventoryView(current *ui.Signal[*workbook]) {
 			}
 		})
 	}
-	doScan := func(fromImage bool) {
-		pending := "正在打开相机"
-		if fromImage {
-			pending = "请选择二维码图片"
+	applyScan := func(raw string) {
+		if raw == "" {
+			status.Set("已取消扫码")
+			return
 		}
-		run(pending, func() (string, error) {
-			raw, err := scanner.Read(context.Background(), fromImage)
+		value := deviceCode(raw)
+		if value == "" {
+			status.Set("未取得设备编码")
+			return
+		}
+		scanned = raw
+		code.Set(value)
+		status.Set("已识别二维码，请确认填入")
+	}
+	doScanImage := func() {
+		run("请选择二维码图片", func() (string, error) {
+			raw, err := scanner.ReadImage(context.Background())
 			if err != nil {
 				return "", fmt.Errorf("扫码失败：%w", err)
 			}
 			return raw, nil
-		}, func(raw string) {
-			if raw == "" {
-				status.Set("已取消扫码")
-				return
-			}
-			value := deviceCode(raw)
-			if value == "" {
-				status.Set("未取得设备编码")
-				return
-			}
-			scanned = raw
-			code.Set(value)
-			status.Set("已识别二维码，请确认填入")
-		})
+		}, applyScan)
 	}
 	changeRegistration := func(index int, value, raw, message string, timestamp int64) {
 		tableIndex := selected.Get()
@@ -267,6 +265,8 @@ func inventoryView(current *ui.Signal[*workbook]) {
 		})
 	}
 	unavailable := func() bool { return busy.Get() || nextSlot(current.Get()) < 0 }
+	cameraOpen := ui.NewSignal(false)
+	cameraScanDialog(window, cameraOpen, busy, status, applyScan)
 
 	pageTitle("入库")
 	caption(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
@@ -296,8 +296,13 @@ func inventoryView(current *ui.Signal[*workbook]) {
 		})
 	})
 	sectionCard("扫码登记", func() {
-		primaryAction("扫描二维码").Disabled(unavailable).OnClick(func() { doScan(false) })
-		action("从图片识别二维码").Disabled(unavailable).OnClick(func() { doScan(true) })
+		primaryAction("扫描二维码").Disabled(unavailable).OnClick(func() {
+			if !unavailable() {
+				busy.Set(true)
+				cameraOpen.Set(true)
+			}
+		})
+		action("从图片识别二维码").Disabled(unavailable).OnClick(doScanImage)
 		ui.TextInput(code).Placeholder("设备编码").Label("设备编码").Disabled(unavailable).Style(s.MinHeight(48))
 		action("确认填入").Disabled(func() bool {
 			return unavailable() || strings.TrimSpace(code.Get()) == ""
