@@ -42,7 +42,7 @@
 
 App 安装包在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 下载（附件名 `wanchun-assistant-mygo-arm64-v8a.apk`），支持 Android 8.0 及以上。传到手机安装；后续版本直接覆盖升级。
 
-当前版本 0.7.11（构建号 711），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
+当前版本 0.7.12（构建号 712），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
 包名 `com.piliang.batch` 与数据格式不变，可直接覆盖升级旧版。应用内更新走 GitHub Releases 和内置加速源。
 蓝牙配网和相机扫码还没有真机验证，建议先拿 1–2 台设备试。
 

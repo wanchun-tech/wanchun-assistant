@@ -2,7 +2,7 @@
   "name": "万椿设备调试助手",
   "slug": "wanchun-assistant-mygo",
   "identifier": "com.piliang.batch",
-  "version": "0.7.11",
+  "version": "0.7.12",
   "icon": "wanchun_launcher.png",
   "android": {
     "minSdk": 26
