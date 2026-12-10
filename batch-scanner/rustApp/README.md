@@ -4,8 +4,8 @@ An app written in Rust: its UI is `src/lib.rs`, and `nsh.json` names the root co
 
 ```sh
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows
-nsh check                    # cargo check of the crate, then type checks App.test.tsx
-nsh test                     # cargo test, then App.test.tsx: the root tested from TypeScript, headless; --target to run it on a platform
+nsh check                    # cargo check of the crate
+nsh test                     # cargo test, including the integration tests in tests/
 nsh test nsh.json --trace    # headless: what the root mounts, and the time of each commit
 nsh package --target web     # or ios, android, macos, linux, windows
 ```
@@ -35,7 +35,7 @@ import { App } from "app/native";
 mount(App);
 ```
 
-then run it with `nsh run App.tsx` (`tsconfig.json` is there for it and the test): a named TSX entry
+then run it with `nsh run App.tsx`: a named TSX entry
 runs on QuickJS, while `nsh run` alone keeps running the Rust root. The first `nsh build App.tsx` writes the TypeScript
 declarations of `app/native` into `.nsh/types`. Register more with `registry.register::<…>()` (components),
 `registry.module::<…>()` and `registry.class::<…>()`.

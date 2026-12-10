@@ -21,7 +21,7 @@
 | `batch-scanner/rustApp` | `cargo test --locked` | 退出 101。Windows 的 `nsh-app-app` 二进制测试链接时报告 `nsh_base` 和 `imara_diff` 缺少 rlib。 |
 | `batch-scanner/rustApp` | `cargo test --locked -j 1` | 退出 0，8 组共 37 项通过：BluFi 3、会话 4、配网模型 10、配网存储 4、QR 1、表格存储 6、表格模型 5、XLSX 导出 4。此命令为本机复测入口。 |
 | `batch-scanner/rustApp` | `nsh check` | 通过，报告 11 条警告。 |
-| `batch-scanner/rustApp` | `nsh test` | Windows 宿主编译超过 20 分钟，停在 `nsh-platform-windows` 阶段时中止，以释放构建锁并串行复测 Rust 测试。未取得 TSX 运行结果。`App.test.tsx` 仍引用旧计数器的 `Count: 0`、`Tap`，当前 App 根组件为业务双页。 |
+| `batch-scanner/rustApp` | `nsh test` | Windows 宿主编译超过 20 分钟，停在 `nsh-platform-windows` 阶段时中止，以释放构建锁并串行复测 Rust 测试。未取得 TSX 运行结果。基线提交中的 `App.test.tsx` 仍引用旧计数器的 `Count: 0`、`Tap`，而该提交的 App 根组件已是业务双页。 |
 | `batch-scanner/rustApp` | `cargo test --locked --test blufi --test blufi_session --test provision --test provision_store --test qr --test store --test table --test xlsx_export` | 退出 101。Windows 报页面文件过小（OS 错误 1455），并报告依赖 rlib 不可用。 |
 | 仓库根目录 | `$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME` 后执行 `powershell -NoProfile -ExecutionPolicy Bypass -File batch-scanner/rustApp/tools/package.ps1 -Abi <ABI>` | `arm64-v8a`、`x86_64`、`armeabi-v7a` 均退出 1。apktool 2.11.1 下载连接被重置，未进入 Android 编译。 |
 | 仓库根目录 | `python -m pytest -q test_app.py` | 21 项通过。 |
