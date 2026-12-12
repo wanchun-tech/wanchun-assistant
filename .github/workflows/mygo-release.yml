@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       test_signing:
-        description: 仅用于 dry-run 的临时签名
+        description: 仅用于 dry-run，使用临时签名并上传测试 APK
         type: boolean
         default: false
 
@@ -139,6 +139,21 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: python3 "$RELEASE_SCRIPT" verify "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: 准备测试 APK 附件
+        if: inputs.dry_run && inputs.test_signing
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          cp "releases/v$VERSION/wanchun-assistant-mygo-arm64-v8a.apk" \
+            "$RUNNER_TEMP/wanchun-assistant-mygo-test-$VERSION-arm64-v8a.apk"
+      - name: 上传测试 APK 附件
+        if: inputs.dry_run && inputs.test_signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mygo-test-${{ steps.plan.outputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wanchun-assistant-mygo-test-${{ steps.plan.outputs.version }}-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: 归档待发布附件
         if: '!inputs.dry_run && !inputs.test_signing'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
