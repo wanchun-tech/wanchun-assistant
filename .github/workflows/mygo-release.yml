@@ -1,0 +1,154 @@
+name: MyGo Android 发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，留空自动递增补丁
+        type: string
+      notes:
+        description: 中文发行说明
+        type: string
+      dry_run:
+        description: 全程演练且不写入 GitHub 发行或 Git 引用
+        type: boolean
+        default: false
+      test_signing:
+        description: 仅用于 dry-run 的临时签名
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mygo-android-release
+  cancel-in-progress: false
+
+env:
+  MYGO_PROJECT: batch-scanner/mygoPreview
+  RELEASE_SCRIPT: batch-scanner/mygoPreview/tools/release.py
+  NDK_VERSION: '29.0.13846066'
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: mygo-release
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      artifact: ${{ steps.plan.outputs.version }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 核对 main 并计算版本
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TEST_SIGNING: ${{ inputs.test_signing }}
+        run: |
+          if [[ "$TEST_SIGNING" == true && "$DRY_RUN" != true ]]; then
+            echo '临时签名仅允许用于 dry-run' >&2
+            exit 1
+          fi
+          python3 "$RELEASE_SCRIPT" plan
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: batch-scanner/mygoPreview/go.mod
+          cache: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: 安装固定版本 Android SDK 与 NDK
+        run: |
+          sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: 更新构建工作区版本
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 "$RELEASE_SCRIPT" prepare "$VERSION"
+      - name: Go 回归
+        working-directory: batch-scanner/mygoPreview
+        run: go test -mod=readonly ./...
+      - name: Android JVM 回归
+        run: bash batch-scanner/gradlew --no-daemon -p "$MYGO_PROJECT/tools/regression" test
+      - name: 构建 ARM64 APK
+        shell: pwsh
+        run: ./batch-scanner/mygoPreview/tools/package.ps1 -Mode Build
+      - name: 使用发行证书签名
+        if: '!inputs.test_signing'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          SIGNING_KEYSTORE: ${{ secrets.MYGO_SIGNING_KEYSTORE }}
+          SIGNING_PASSWORD: ${{ secrets.MYGO_SIGNING_PASSWORD }}
+        run: |
+          if [[ -z "$SIGNING_KEYSTORE" || -z "$SIGNING_PASSWORD" ]]; then
+            echo 'mygo-release 环境缺少正式签名 Secrets' >&2
+            exit 1
+          fi
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > "$keystore"
+          unset SIGNING_KEYSTORE
+          apk="$MYGO_PROJECT/build/arm64-v8a/android/wanchun-assistant-mygo-$VERSION.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+            --ks-key-alias mygo-release --ks-pass env:SIGNING_PASSWORD --out "$apk.signed" "$apk"
+          mv "$apk.signed" "$apk"
+      - name: 识别隔离演练的临时证书
+        if: inputs.dry_run && inputs.test_signing
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          apk="$MYGO_PROJECT/build/arm64-v8a/android/wanchun-assistant-mygo-$VERSION.apk"
+          signature=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+          digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signature")
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          echo "TEST_SIGNER=$digest" >> "$GITHUB_ENV"
+      - name: 核验签名、16 KiB 对齐并生成更新 JSON
+        shell: pwsh
+        env:
+          MYGO_RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          $arguments = @{ Mode = 'Verify' }
+          if ($env:TEST_SIGNER) { $arguments.TestSigner = $env:TEST_SIGNER }
+          ./batch-scanner/mygoPreview/tools/package.ps1 @arguments
+      - name: 核对 APK 和更新 JSON 摘要
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 "$RELEASE_SCRIPT" verify "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: 归档待发布附件
+        if: '!inputs.dry_run && !inputs.test_signing'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mygo-${{ steps.plan.outputs.version }}-${{ github.run_attempt }}
+          path: releases/v${{ steps.plan.outputs.version }}/wanchun-assistant-mygo-arm64-v8a.apk*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.dry_run && !inputs.test_signing
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mygo-${{ needs.build.outputs.artifact }}
+          path: releases/v${{ needs.build.outputs.version }}
+      - name: 核对草稿附件并发布 Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: python3 "$RELEASE_SCRIPT" publish "$VERSION"

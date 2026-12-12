@@ -4,6 +4,18 @@
 
 ## 构建和测试
 
+正式发布统一通过 GitHub 托管的 [MyGo Android 发布](../../.github/workflows/mygo-release.yml) 工作流。登录本仓库的 `gh` 后，发版只需执行：
+
+```powershell
+gh workflow run mygo-release.yml --ref main
+```
+
+默认递增补丁和 Android 构建号。可用 `-f version=0.8.0` 指定更高版本，或用 `-f "notes=中文发行说明"` 补充说明。补丁达到 99 后指定下一版本。演练用 `-f dry_run=true`，使用同一正式证书，只在 runner 内构建和核验。需要隔离验证工具链时可额外传 `-f test_signing=true`。
+
+GitHub 的 `mygo-release` 环境仅开放给 `main` 分支，环境 Secrets 为 `MYGO_SIGNING_KEYSTORE`（仅包含 `mygo-release` 条目的 Base64 PKCS#12）及 `MYGO_SIGNING_PASSWORD`（该条目与容器共用密码）。工作流检查正式证书指纹、APK 与 ELF 的 16 KiB 对齐、更新 JSON 和附件摘要，再将版本提交与 tag 原子推送，最后从草稿发布为 Latest 并复核。发布任务中断时，从原运行选择重新运行失败的任务，以复用已核验的附件和草稿。
+
+发版成功后，在本地主工作区执行 `git pull --ff-only origin main` 和 `git fetch origin --tags` 同步版本提交与标签。本地打包仅用于开发和设备验证。
+
 准备 Go 1.27.3、JDK 21、Android SDK 平台 36、Build Tools 36.0.0 和完整的 Android NDK。本机使用 NDK 29.0.13846066。将 Go 加入 PATH，设置 `JAVA_HOME`、`ANDROID_HOME` 及 `ANDROID_NDK_HOME`。入口固定 MyGo CLI 和 Go 模块为 `v1.0.0-beta.6`，上游标签提交是 `5762a626949accfbaa42a811c9313c00acd76139`。
 
 从仓库根目录执行：

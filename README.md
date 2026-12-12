@@ -44,6 +44,8 @@ App 安装包在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-ass
 
 当前版本 0.7.14（构建号 714），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
 包名 `com.piliang.batch` 与数据格式不变，可直接覆盖升级旧版。应用内更新走 GitHub Releases 和内置加速源。
+
+正式版使用 [MyGo GitHub Actions 发布流程](batch-scanner/mygoPreview/README.md#构建和测试)。
 蓝牙配网和相机扫码还没有真机验证，建议先拿 1–2 台设备试。
 
 ## 目录结构
