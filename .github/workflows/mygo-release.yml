@@ -80,36 +80,38 @@ jobs:
       - name: 构建 ARM64 APK
         shell: pwsh
         run: ./batch-scanner/mygoPreview/tools/package.ps1 -Mode Build
-      - name: 使用发行证书签名
-        if: '!inputs.test_signing'
+      - name: 签名 ARM64 APK
         env:
           VERSION: ${{ steps.plan.outputs.version }}
-          SIGNING_KEYSTORE: ${{ secrets.MYGO_SIGNING_KEYSTORE }}
-          SIGNING_PASSWORD: ${{ secrets.MYGO_SIGNING_PASSWORD }}
+          TEST_SIGNING: ${{ inputs.test_signing }}
+          SIGNING_KEYSTORE: ${{ !inputs.test_signing && secrets.MYGO_SIGNING_KEYSTORE || '' }}
+          SIGNING_PASSWORD: ${{ !inputs.test_signing && secrets.MYGO_SIGNING_PASSWORD || '' }}
         run: |
-          if [[ -z "$SIGNING_KEYSTORE" || -z "$SIGNING_PASSWORD" ]]; then
-            echo 'mygo-release 环境缺少正式签名 Secrets' >&2
-            exit 1
-          fi
           umask 077
-          keystore=$(mktemp)
-          trap 'rm -f -- "$keystore"' EXIT
-          printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > "$keystore"
+          signing_dir=$(mktemp -d)
+          trap 'rm -f -- "$signing_dir/key.p12"; rmdir -- "$signing_dir"' EXIT
+          keystore="$signing_dir/key.p12"
+          if [[ "$TEST_SIGNING" == true ]]; then
+            SIGNING_PASSWORD=$(openssl rand -hex 32)
+            export SIGNING_PASSWORD
+            keytool -genkeypair -storetype PKCS12 -keystore "$keystore" \
+              -storepass:env SIGNING_PASSWORD -alias mygo-release -keyalg RSA -keysize 2048 \
+              -validity 30 -dname 'CN=MyGo CI dry run'
+            digest=$(keytool -exportcert -keystore "$keystore" -storepass:env SIGNING_PASSWORD \
+              -alias mygo-release | sha256sum | cut -d ' ' -f 1)
+            echo "TEST_SIGNER=$digest" >> "$GITHUB_ENV"
+          else
+            if [[ -z "$SIGNING_KEYSTORE" || -z "$SIGNING_PASSWORD" ]]; then
+              echo 'mygo-release 环境缺少正式签名 Secrets' >&2
+              exit 1
+            fi
+            printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > "$keystore"
+          fi
           unset SIGNING_KEYSTORE
           apk="$MYGO_PROJECT/build/arm64-v8a/android/wanchun-assistant-mygo-$VERSION.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
             --ks-key-alias mygo-release --ks-pass env:SIGNING_PASSWORD --out "$apk.signed" "$apk"
           mv "$apk.signed" "$apk"
-      - name: 识别隔离演练的临时证书
-        if: inputs.dry_run && inputs.test_signing
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          apk="$MYGO_PROJECT/build/arm64-v8a/android/wanchun-assistant-mygo-$VERSION.apk"
-          signature=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
-          digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signature")
-          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-          echo "TEST_SIGNER=$digest" >> "$GITHUB_ENV"
       - name: 核验签名、16 KiB 对齐并生成更新 JSON
         shell: pwsh
         env:
