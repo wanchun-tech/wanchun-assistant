@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -25,29 +24,36 @@ func (p *scanPosition) matches(table *workbook) bool {
 }
 
 func (p *scanPosition) label() string {
-	slot := p.table.slots[p.index]
-	label := fmt.Sprintf("第 %d 行 · 第 %d/%d 项\n房间 %s", slot.row, p.index+1, len(p.table.slots), slot.room)
-	if slot.bed != "" {
-		label += " · 床位 " + slot.bed
+	if p == nil {
+		return ""
 	}
+	slot := p.table.slots[p.index]
+	label := fmt.Sprintf("第 %d 行 · 第 %d/%d 项\n%s", slot.row, p.index+1, len(p.table.slots), slot.locationLabel())
 	if slot.device != "" {
 		label += "\n设备 " + slot.device
 	}
 	return label
 }
 
-func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active func() bool,
-	busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(string, string),
+func (s slot) locationLabel() string {
+	label := "房间 " + s.room
+	if s.bed != "" {
+		label += " · 床位 " + s.bed
+	}
+	return label
+}
+
+func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPosition], active func() bool,
+	busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(*scanPosition, string, string),
 ) {
 	view := ui.Current()
 	preview := ui.NewSignal[*camera.Camera](nil)
 	capturing := ui.NewSignal(false)
-	candidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal(""), feedback: mygo.Haptics.Light}
+	draft := newCameraScanDraft(position, mygo.Haptics.Light)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	var cam *camera.Camera
 	var photoTimeout *time.Timer
 	closed := false
-	var scanGeneration uint64
 	ui.OnCleanup(func() {
 		closed = true
 		cancel()
@@ -59,24 +65,14 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 		}
 	})
 	canAccept := func() bool {
-		return !closed && active() && !busy.Get() && !capturing.Get() && !candidate.present()
-	}
-	accept := func(raw string) {
-		if !canAccept() || !candidate.accept(raw) {
-			return
-		}
-		if slices.ContainsFunc(position.table.slots, func(s slot) bool { return s.code == candidate.code.Get() }) {
-			status.Set("该设备编码已在当前表格中，请核对或修改后确认")
-			return
-		}
-		status.Set("请核对位置与编码后确认")
+		return !closed && active() && !busy.Get() && !capturing.Get() && !draft.present()
 	}
 	capture := func() {
 		if cam == nil || !canAccept() {
 			return
 		}
 		c := cam
-		scanGeneration++
+		draft.generation++
 		capturing.Set(true)
 		status.Set("正在拍照识码…")
 		finished := false
@@ -116,18 +112,18 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 					status.Set(fmt.Sprintf("拍照识码失败：%v。请靠近后重试，或关闭相机后从图片识别。", err))
 					return
 				}
-				accept(raw)
+				if draft.accept(raw) {
+					status.Set("请核对位置与编码后确认")
+				}
 			})
 		}()
 	}
 
-	cardTitle(position.label())
-	cameraResultEditor(candidate, func() bool { return closed || !active() || busy.Get() }, func() {
-		scanGeneration++
+	cameraResultEditor(draft, position, func() bool { return closed || !active() || busy.Get() }, func() {
 		status.Set("请移开旧码后重新对准，也可拍照识码")
 	}, confirm)
 	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		cameraPreview(preview.Get()).Hidden(candidate.present)
+		cameraPreview(preview.Get()).Hidden(draft.present)
 	})
 	actionPair(func() ui.Element {
 		return quietAction("关闭相机").OnClick(closePanel)
@@ -152,10 +148,10 @@ func cameraScanPanel(window func() *mygo.Window, position *scanPosition, active 
 				if !canAccept() {
 					return
 				}
-				generation := scanGeneration
+				generation := draft.generation
 				view.Post(func() {
-					if generation == scanGeneration {
-						accept(code.Text)
+					if canAccept() && draft.acceptLive(code.Text, generation) {
+						status.Set("请核对位置与编码后确认")
 					}
 				})
 			}})
@@ -183,6 +179,11 @@ type scanCandidate struct {
 
 func (c scanCandidate) present() bool { return c.raw.Get() != "" }
 
+func (c scanCandidate) clear() {
+	c.raw.Set("")
+	c.code.Set("")
+}
+
 func (c scanCandidate) accept(raw string) bool {
 	return !c.present() && c.show(raw)
 }
@@ -201,26 +202,43 @@ func (c scanCandidate) show(raw string) bool {
 	return true
 }
 
-func cameraResultEditor(candidate scanCandidate, unavailable func() bool, retry func(), confirm func(string, string)) {
-	ui.Show(candidate.present, func() {
-		deviceCodeInput(candidate.code, unavailable)
-		actionPair(func() ui.Element {
-			return quietAction("重新识别").Disabled(unavailable).OnClick(func() {
-				if unavailable() || !candidate.present() {
-					return
-				}
-				retry()
-				candidate.raw.Set("")
-			})
-		}, func() ui.Element {
-			return primaryAction("确认填入").Disabled(func() bool {
-				return unavailable() || strings.TrimSpace(candidate.code.Get()) == ""
-			}).OnClick(func() {
-				value := strings.TrimSpace(candidate.code.Get())
-				if !unavailable() && candidate.present() && value != "" {
-					confirm(value, registrationRaw(value, candidate.raw.Get()))
-				}
-			})
-		})
+type cameraScanDraft struct {
+	scanCandidate
+	previousRaw string
+	generation  uint64
+}
+
+func newCameraScanDraft(position ui.Reader[*scanPosition], feedback func()) *cameraScanDraft {
+	candidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal(""), feedback: feedback}
+	draft := &cameraScanDraft{scanCandidate: candidate}
+	ui.Watch(position.Get, func(next, previous *scanPosition) {
+		if next != nil && previous != nil {
+			// The previous sticker may still be in view after saving an edited code.
+			draft.previousRaw = draft.raw.Get()
+			draft.reset()
+		}
+	})
+	return draft
+}
+
+func (d *cameraScanDraft) reset() {
+	d.generation++
+	d.clear()
+}
+
+func (d *cameraScanDraft) acceptLive(raw string, generation uint64) bool {
+	return generation == d.generation && strings.TrimSpace(raw) != d.previousRaw && d.accept(raw)
+}
+
+func cameraResultEditor(draft *cameraScanDraft, position ui.Reader[*scanPosition], unavailable func() bool,
+	onRetry func(), confirm func(*scanPosition, string, string),
+) {
+	ui.Show(draft.present, func() {
+		target := position.Get()
+		blocked := func() bool { return unavailable() || target != position.Get() || !draft.present() }
+		registrationEditor(draft.scanCandidate, func() *workbook { return target.table }, blocked, func() {
+			draft.reset()
+			onRetry()
+		}, func(value, raw string) { confirm(target, value, raw) })
 	})
 }
