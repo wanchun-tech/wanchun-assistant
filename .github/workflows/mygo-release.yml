@@ -72,6 +72,7 @@ jobs:
             https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip \
             --output "$tools"
           echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $tools" | sha1sum --check
+          mkdir -p "$sdk/cmdline-tools"
           unzip -q "$tools" -d "$sdk/cmdline-tools"
           mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
