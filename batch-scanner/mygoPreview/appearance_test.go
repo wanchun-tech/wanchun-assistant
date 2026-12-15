@@ -25,7 +25,7 @@ func TestFloatingBottomTabs(t *testing.T) {
 	}, 360, height)
 	view.SetInsets(24, 4, bottomInset, 4)
 
-	tabs := []string{"入库", "配网", "设置"}
+	tabs := []string{"项目", "入库", "配网", "设置"}
 	for _, width := range []float32{240, 320, 430} {
 		view.Resize(width, height)
 		view.Frame()
@@ -80,7 +80,7 @@ func TestFloatingBottomTabs(t *testing.T) {
 	}
 	view.SetInsets(24, 4, bottomInset, 4)
 	view.Frame()
-	if _, ok := view.Find("设置"); !ok || selected.Get() != 2 {
+	if _, ok := view.Find("设置"); !ok || selected.Get() != len(tabs)-1 {
 		t.Fatal("tabs did not restore the current selection after the keyboard closed")
 	}
 }

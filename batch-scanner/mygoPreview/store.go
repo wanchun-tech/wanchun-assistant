@@ -16,17 +16,19 @@ import (
 
 // Keep the Rust and Kotlin index and immutable source format.
 type savedSlot struct {
-	Sheet     string `json:"sheet"`
-	Row       int    `json:"row"`
-	Column    int    `json:"column"`
-	Room      string `json:"room"`
-	Bed       string `json:"bed"`
-	Code      string `json:"deviceId"`
-	Raw       string `json:"raw"`
-	CreatedAt int64  `json:"createdAt"`
+	Building, Floor, Model string
+	Sheet                  string `json:"sheet"`
+	Row                    int    `json:"row"`
+	Column                 int    `json:"column"`
+	Room                   string `json:"room"`
+	Bed                    string `json:"bed"`
+	Code                   string `json:"deviceId"`
+	Raw                    string `json:"raw"`
+	CreatedAt              int64  `json:"createdAt"`
 }
 
 type savedTable struct {
+	Mapping    mapping
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
 	Sheet      string      `json:"sheetName"`
@@ -87,7 +89,7 @@ func (root tableStore) open(table savedTable) (*workbook, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := readWorkbook(table.Name, data)
+	w, err := mappedWorkbook(table.Name, data, table.Mapping)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +113,7 @@ func (root tableStore) add(tables []savedTable, w *workbook) ([]savedTable, erro
 	if _, err := rand.Read(token[:]); err != nil {
 		return nil, err
 	}
-	table := savedTable{
+	table := savedTable{Mapping: w.mapping,
 		ID: hex.EncodeToString(token[:]), Name: w.name, Sheet: w.sheet,
 		SheetPath: w.sheetPath, ImportedAt: time.Now().UnixMilli(),
 		Slots: make([]savedSlot, 0, len(w.slots)),
@@ -120,7 +122,7 @@ func (root tableStore) add(tables []savedTable, w *workbook) ([]savedTable, erro
 		table.HasBeds = table.HasBeds || slot.bed != ""
 		table.Slots = append(table.Slots, savedSlot{
 			Sheet: w.sheet, Row: slot.row, Column: slot.column,
-			Room: slot.room, Bed: slot.bed, Code: slot.code,
+			Building: slot.building, Floor: slot.floor, Model: slot.device, Room: slot.room, Bed: slot.bed, Code: slot.code,
 		})
 	}
 	source := filepath.Join(string(root), "sources", table.ID+".xlsx")

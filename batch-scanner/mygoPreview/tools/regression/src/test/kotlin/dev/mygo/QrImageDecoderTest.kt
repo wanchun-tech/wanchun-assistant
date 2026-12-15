@@ -23,6 +23,22 @@ class QrImageDecoderTest {
         return ByteArray(edge * edge) { if (matrix.get(it % edge, it / edge)) 0 else 255.toByte() }
     }
 
+    @Test fun readsIndustrialAndRetailBarcodesWithoutLosingZeros() {
+        val writer = com.google.zxing.MultiFormatWriter()
+        for ((format, value) in listOf(
+            BarcodeFormat.CODE_128 to "X1_000042",
+            BarcodeFormat.CODE_39 to "WC-00042",
+            BarcodeFormat.CODE_93 to "ABC004",
+            BarcodeFormat.ITF to "000042",
+            BarcodeFormat.EAN_13 to "6901234567892",
+            BarcodeFormat.EAN_8 to "96385074"
+        )) {
+            val matrix = writer.encode(value, format, 640, 160)
+            val pixels = IntArray(640*160) { if(matrix[it%640,it/640]) 0xff000000.toInt() else -1 }
+            assertEquals(format.name,setOf(value),QrImageDecoder.decodeRgb(640,160,pixels))
+        }
+    }
+
     @Test fun rejectsInvalidRgbImages() {
         assertTrue(QrImageDecoder.decodeRgb(64, 48, IntArray(10)).isEmpty())
         assertTrue(QrImageDecoder.decodeRgb(Int.MAX_VALUE, 48, IntArray(10)).isEmpty())
@@ -67,7 +83,7 @@ class QrImageDecoderTest {
                     }
                     (sum / (scale * scale)).toByte()
                 }
-                // The locked CameraPlugin uses the luma plane and no decode hints.
+                // The previous CameraPlugin used the luma plane and no decode hints.
                 val source = PlanarYUVLuminanceSource(analysis, w, h, 0, 0, w, h, false)
                 val live = try {
                     QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(source))).map { it.text }

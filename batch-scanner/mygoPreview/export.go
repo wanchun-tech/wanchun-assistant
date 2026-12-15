@@ -196,7 +196,7 @@ func (w *workbook) export() ([]byte, error) {
 }
 
 func (w *workbook) verifyExport(name string, data []byte) error {
-	reread, err := readWorkbook(name, data)
+	reread, err := mappedWorkbook(name, data, w.mapping)
 	if err != nil {
 		return err
 	}

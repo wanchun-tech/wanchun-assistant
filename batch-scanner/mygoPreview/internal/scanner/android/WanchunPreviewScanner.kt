@@ -16,31 +16,61 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 private const val REPLY_TEXT = "text"
 
-private fun qrScanner(): BarcodeScanner = BarcodeScanning.getClient(
-    BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+internal fun labelScanner(): BarcodeScanner = BarcodeScanning.getClient(
+    BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE,Barcode.FORMAT_CODE_128,Barcode.FORMAT_CODE_39,Barcode.FORMAT_CODE_93,Barcode.FORMAT_EAN_8,Barcode.FORMAT_EAN_13,Barcode.FORMAT_UPC_A,Barcode.FORMAT_UPC_E,Barcode.FORMAT_ITF,Barcode.FORMAT_CODABAR,Barcode.FORMAT_DATA_MATRIX).build()
 )
 
 /** The non-blank texts of the codes ML Kit found in [image], or null when it could not read it. */
-private fun mlKitCodes(scanner: BarcodeScanner, image: InputImage): Set<String>? = try {
-    Tasks.await(scanner.process(image), 10, TimeUnit.SECONDS)
-        .mapNotNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
-        .toSet()
+internal data class LabelChoice(val text:String,val kind:String,val position:String,val x:Int,val y:Int) {
+    fun json()=JSONObject().put("text",text).put("kind",kind).put("position",position)
+}
+
+internal fun choices(codes: List<Barcode>, width: Int, height: Int): List<LabelChoice> {
+    fun zone(p:Int, max:Int)= (3*p / max.coerceAtLeast(1)).coerceIn(0,2)
+    return codes.mapNotNull { code ->
+        val text=code.rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val x=code.boundingBox?.centerX() ?: width/2
+        val y=code.boundingBox?.centerY() ?: height/2
+        val position=listOf("左上","上方","右上","左侧","中央","右侧","左下","下方","右下")[zone(y,height)*3+zone(x,width)]
+        val kind=when(code.format){
+            Barcode.FORMAT_QR_CODE -> "二维码"
+            Barcode.FORMAT_CODE_128 -> "Code 128"
+            Barcode.FORMAT_CODE_39 -> "Code 39"
+            Barcode.FORMAT_CODE_93 -> "Code 93"
+            Barcode.FORMAT_EAN_13 -> "EAN-13"
+            Barcode.FORMAT_EAN_8 -> "EAN-8"
+            Barcode.FORMAT_UPC_A -> "UPC-A"
+            Barcode.FORMAT_UPC_E -> "UPC-E"
+            Barcode.FORMAT_ITF -> "ITF"
+            Barcode.FORMAT_DATA_MATRIX -> "Data Matrix"
+            else -> "Codabar"
+        }
+        LabelChoice(text,kind,position,x,y)
+    }.sortedWith(compareBy({it.y},{it.x})).distinctBy { it.text }
+}
+
+private fun mlKitCodes(scanner: BarcodeScanner, image: InputImage): List<LabelChoice>? = try {
+    val rotated=image.rotationDegrees%180!=0
+    choices(Tasks.await(scanner.process(image),10,TimeUnit.SECONDS),
+        if(rotated) image.height else image.width, if(rotated) image.width else image.height)
 } catch (_: Exception) {
     null
 }
 
 class WanchunPreviewScanner : MyGoPlugin {
+    private val live=LiveLabels()
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
             "scanImage" -> pickImage(reply)
             "scanCameraPhoto" -> scanCameraPhoto(args.optString("path"), reply)
             "requestCameraAccess" -> requestCameraAccess(reply)
-            else -> reply.failure(PluginFailure("NoMethod", method))
+            else -> live.call(method,args,reply)
         }
     }
 
@@ -117,16 +147,16 @@ class WanchunPreviewScanner : MyGoPlugin {
         }.start()
     }
 
-    private fun replyCodes(codes: Set<String>, reply: PluginReply, source: String) {
+    private fun replyCodes(codes: List<LabelChoice>, reply: PluginReply, source: String) {
         when (codes.size) {
-            1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single()))
-            0 -> reply.failure(PluginFailure("NoCode", "${source}未识别到二维码"))
-            else -> reply.failure(PluginFailure("MultipleCodes", "${source}有多个二维码，请只保留一个"))
+            1 -> reply.success(JSONObject().put(REPLY_TEXT, codes.single().text))
+            0 -> reply.failure(PluginFailure("NoCode", "${source}未识别到二维码或条形码"))
+            else -> reply.success(JSONObject().put("choices",JSONArray(codes.map{it.json()})))
         }
     }
 
-    private fun imageCodes(context: android.content.Context, resolver: android.content.ContentResolver, uri: Uri): Set<String> {
-        val scanner = qrScanner()
+    private fun imageCodes(context: android.content.Context, resolver: android.content.ContentResolver, uri: Uri): List<LabelChoice> {
+        val scanner = labelScanner()
         try {
             // ML Kit reads the file as it is, with whatever orientation it has.
             val image = try {
@@ -154,7 +184,7 @@ class WanchunPreviewScanner : MyGoPlugin {
         try {
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            return QrImageDecoder.decodeRgb(bitmap.width, bitmap.height, pixels)
+            return QrImageDecoder.decodeRgb(bitmap.width, bitmap.height, pixels).map { LabelChoice(it,"识别结果","图片",0,0) }
         } finally {
             bitmap.recycle()
         }

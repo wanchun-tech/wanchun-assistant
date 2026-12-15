@@ -27,6 +27,12 @@ class ProvisionRegressionTest {
         assertArrayEquals(payload, reply.payload)
     }
 
+    @Test fun unknownReportsRequireReviewAndMustNotRetry() = runBlocking {
+        val report = BlufiReports().accept(frame(Blufi.SUBTYPE_WIFI_STATUS, byteArrayOf(1,2,0,0)),null) as BlufiReport.Wifi
+        assertFalse(report.outcome.success)
+        assertEquals(listOf(1),runBatch(listOf("A"),1,true,{_,_->report.outcome},{_,attempts,_->attempts}))
+    }
+
     @Test fun wifiAndErrorReportsMatchBaseline() {
         val reports = BlufiReports()
         fun result(kind: Int, payload: ByteArray) =

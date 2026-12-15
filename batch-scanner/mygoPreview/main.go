@@ -18,7 +18,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"wanchun.local/mygo-preview/internal/devices"
 	"wanchun.local/mygo-preview/internal/documents"
 	"wanchun.local/mygo-preview/internal/scanner"
 )
@@ -99,16 +98,20 @@ func registrationEditor(candidate scanCandidate, table func() *workbook, unavail
 	}, func() ui.Element { return bindConfirm(primaryAction("确认填入")) })
 }
 
-func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool) {
-	tables := ui.NewSignalFunc([]savedTable(nil), nil)
+func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool, f *field) {
+	tables := f.tables
 	selected := ui.NewSignal(-1)
 	ready := ui.NewSignal(false)
 	status := ui.NewSignal("请选择一份 XLSX 表格")
-	busy := ui.NewSignal(false)
+	busy := f.busy
 	showCreate := ui.NewSignal(false)
 	deleteID := ui.NewSignal("")
-	var store tableStore
-	imageCandidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal(""), feedback: mygo.Haptics.Light}
+	store := f.store
+	imageCandidate := scanCandidate{raw: ui.NewSignal(""), code: ui.NewSignal(""), feedback: func() {
+		if !f.site.MuteVibration {
+			mygo.Haptics.Light()
+		}
+	}}
 	cameraOpen := ui.NewSignal(false)
 	position := ui.NewMemo(func() *scanPosition {
 		w := current.Get()
@@ -117,6 +120,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 		}
 		return nil
 	})
+	imageChoices := ui.NewSignalFunc([]scanner.Choice(nil), nil)
 	var imageGeneration uint64
 	closeCamera := func() {
 		if cameraOpen.Get() {
@@ -156,6 +160,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 		current.Set(w)
 		selected.Set(index)
 		imageCandidate.clear()
+		imageChoices.Set(nil)
 	}
 	addTable := func(pending string, load func() (*workbook, error)) {
 		closeCamera()
@@ -194,19 +199,11 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			status.Set("已切换表格")
 		})
 	}
+	f.reopen = openTable
 	initialize := func() {
 		var loaded []savedTable
 		run("正在读取登记进度", func() (string, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			dir, err := devices.FilesDirectory(ctx)
-			if err != nil {
-				return "", err
-			}
-			if !filepath.IsAbs(dir) {
-				return "", errors.New("应用存储目录无效")
-			}
-			store = tableStore(filepath.Join(dir, "offline_tables"))
+			var err error
 			loaded, err = store.load()
 			return "", err
 		}, func(string) {
@@ -227,13 +224,17 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			status.Set("未取得设备编码")
 			return
 		}
-		status.Set("已识别二维码，请核对位置与编码")
+		status.Set("已识别二维码或条形码，请核对位置与编码")
 	}
 	doScanImage := func() {
 		generation := imageGeneration
+		imageChoices.Set(nil)
+		imageCandidate.clear()
+		var group []scanner.Choice
 		var scanErr error
-		run("请选择二维码图片", func() (string, error) {
-			raw, err := scanner.ReadImage(context.Background())
+		run("请选择二维码或条形码图片", func() (string, error) {
+			raw, g, err := scanner.ReadImage(context.Background())
+			group = g
 			scanErr = err
 			return raw, nil
 		}, func(raw string) {
@@ -243,6 +244,11 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			}
 			if scanErr != nil {
 				status.Set(fmt.Sprintf("扫码失败：%v", scanErr))
+				return
+			}
+			if len(group) > 1 {
+				imageChoices.Set(group)
+				status.Set("图片中有多个码，请点选")
 				return
 			}
 			applyScan(raw)
@@ -261,11 +267,14 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			tables.Set(updated)
 			current.Set(&next)
 			imageCandidate.clear()
+			if value != "" && position.Get() != nil {
+				feedback(f.site, position.Get().label())
+			}
 			if cameraOpen.Get() {
 				if position.Get() == nil {
 					cameraOpen.Set(false)
 				} else {
-					message += "。请对准下一设备的二维码。"
+					message += "。请对准下一设备的二维码或条形码。"
 				}
 			}
 			status.Set(message)
@@ -351,6 +360,8 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	unavailable := func() bool { return busy.Get() || position.Get() == nil }
 
 	pageTitle("入库")
+	f.scanSettings()
+	f.importPanel(addTable)
 	caption(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
 	ui.Show(func() bool { return !cameraOpen.Get() }, func() {
 		sectionCard("当前表格", func() {
@@ -371,26 +382,66 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			})
 		})
 	})
+	showAudit := ui.NewSignal(false)
+	quietAction("检查当前表格").OnClick(func() { showAudit.Set(!showAudit.Get()) })
+	ui.Show(showAudit, func() {
+		caption(func() string {
+			w := current.Get()
+			if w == nil {
+				return "请先选择表格"
+			}
+			var lines []string
+			seen := map[string]int{}
+			all := f.spots()
+			for _, s := range w.slots {
+				k := normalizedCode(s.code)
+				var issue string
+				switch {
+				case k == "":
+					issue = "未登记"
+				case all[k].kind == "位置冲突":
+					issue = "位置冲突"
+				case seen[k] != 0:
+					issue = fmt.Sprintf("与第 %d 行重复", seen[k])
+				case s.room == "":
+					issue = "位置待补"
+				case model(k) == "仅登记":
+					issue = "仅登记，请核对型号或编码格式"
+				}
+				seen[k] = s.row
+				if issue != "" {
+					lines = append(lines, fmt.Sprintf("第 %d 行 %s %s %s", s.row, s.room, k, issue))
+				}
+			}
+			if len(lines) == 0 {
+				return "未发现空缺、重复或位置冲突"
+			}
+			return strings.Join(lines, "\n")
+		})
+	})
 	sectionCard("扫码登记", func() {
 		ui.Show(func() bool { return position.Get() != nil }, func() {
 			cardTitle(func() string { return position.Get().label() })
 		})
 		caption(status)
 		ui.Show(func() bool { return !cameraOpen.Get() }, func() {
-			primaryAction("扫描二维码").Disabled(unavailable).OnClick(func() {
+			primaryAction("扫描二维码或条形码").Disabled(unavailable).OnClick(func() {
 				if !unavailable() && visible() {
 					status.Set("正在准备相机…")
 					cameraOpen.Set(true)
 				}
 			})
-			action("从图片识别二维码").Disabled(unavailable).OnClick(doScanImage)
-			registrationEditor(imageCandidate, current.Get, unavailable, nil, func(value, raw string) {
-				confirmRegistration(position.Get(), value, raw)
+			action("从图片识别二维码或条形码").Disabled(unavailable).OnClick(doScanImage)
+			choicePanel(imageChoices, applyScan, func() { status.Set("已取消选择") })
+			ui.Show(func() bool { return len(imageChoices.Get()) == 0 }, func() {
+				registrationEditor(imageCandidate, current.Get, unavailable, nil, func(value, raw string) {
+					confirmRegistration(position.Get(), value, raw)
+				})
 			})
 		})
 		active := func() bool { return visible() && cameraOpen.Get() && position.Get() != nil }
 		ui.Show(active, func() {
-			cameraScanPanel(window, position, active, busy, status, closeCamera, confirmRegistration)
+			cameraScanPanel(window, position, active, busy, status, closeCamera, confirmRegistration, f.site)
 		})
 		quietAction("撤销上一条").Disabled(func() bool {
 			return busy.Get() || selected.Get() < 0 || lastRegistration(tables.Get()[selected.Get()]) < 0
@@ -401,15 +452,6 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			action("重试读取表格").OnClick(initialize)
 		})
 		storageUnavailable := func() bool { return busy.Get() || !ready.Get() }
-		actionPair(func() ui.Element {
-			return action("导入 Excel").Disabled(storageUnavailable).OnClick(func() {
-				addTable("正在选择表格", func() (*workbook, error) { return pickWorkbook(false) })
-			})
-		}, func() ui.Element {
-			return action("导入本应用保存的表格").Disabled(storageUnavailable).OnClick(func() {
-				addTable("正在读取下载目录中的导出表格", func() (*workbook, error) { return pickWorkbook(true) })
-			})
-		})
 		actionPair(func() ui.Element {
 			return action("导入内置示例（调试）").Disabled(storageUnavailable).OnClick(func() {
 				addTable("正在导入示例", func() (*workbook, error) { return readWorkbook("demo.xlsx", demoWorkbook) })
@@ -456,7 +498,7 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	initialize()
 }
 
-func pickWorkbook(saved bool) (*workbook, error) {
+func pickMapped(saved bool, m mapping) (*workbook, error) {
 	cache, err := mygo.App.Path(mygo.PathCache)
 	if err != nil {
 		return nil, err
@@ -471,10 +513,13 @@ func pickWorkbook(saved bool) (*workbook, error) {
 	if err != nil || name == "" {
 		return nil, err
 	}
-	return readPickedWorkbook(path, name)
+	return readMapped(path, name, m)
 }
 
 func readPickedWorkbook(path, name string) (*workbook, error) {
+	return readMapped(path, name, mapping{})
+}
+func readMapped(path, name string, m mapping) (*workbook, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
@@ -487,7 +532,7 @@ func readPickedWorkbook(path, name string) (*workbook, error) {
 	if !strings.EqualFold(filepath.Ext(name), ".xlsx") {
 		return nil, errors.New("请选择扩展名为 .xlsx 的文件")
 	}
-	w, err := readWorkbook(name, data)
+	w, err := mappedWorkbook(name, data, m)
 	if err != nil {
 		return nil, fmt.Errorf("导入失败：%w", err)
 	}

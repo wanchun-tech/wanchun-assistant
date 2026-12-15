@@ -49,7 +49,11 @@ func settingsView() {
 	// The update bar checks the channel once when it is created, so building it
 	// here keeps the check on startup now that it no longer lives on the
 	// inventory page.
-	sectionCard("应用更新", updateBar(ui.Current()))
+	if strings.Contains(string(manifestJSON), "com.piliang.batch.acceptance") {
+		sectionCard("本地验收版", func() { caption("独立安装，数据与正式版分开保存。请通过本地安装包更新。") })
+	} else {
+		sectionCard("应用更新", updateBar(ui.Current()))
+	}
 	sectionCard("关于", func() {
 		version := appVersion()
 		switch build, ok := appBuildNumber(version); {

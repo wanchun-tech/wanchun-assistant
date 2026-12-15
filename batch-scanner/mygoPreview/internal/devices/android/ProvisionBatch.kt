@@ -29,7 +29,7 @@ internal suspend fun <T> runBatch(
             gate.withPermit {
                 var count = 1
                 var outcome = attempt(address, count)
-                if (!outcome.success && retryOnce) {
+                if (!outcome.success && retryOnce && !outcome.message.contains("待复查") && !outcome.message.contains("超时") && !outcome.message.contains("断开")) {
                     ensureActive()
                     count++
                     outcome = attempt(address, count)

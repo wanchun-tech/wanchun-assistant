@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"testing"
 
@@ -24,6 +25,16 @@ func TestMatchBatch(t *testing.T) {
 }
 
 func TestCatalogParsingAndLocationFilter(t *testing.T) {
+	b, err := os.ReadFile("catalog.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtInCatalog := string(b)
+	locations := catalog(builtInCatalog)
+	locationLabel := func(k string) string { return locations[normalizedCode(k)].label(k) }
+	matchesLocation := func(k, kind, floor, room string) bool {
+		return locations[normalizedCode(k)].matches(kind, floor, room, "")
+	}
 	if len(parseCodes(builtInCatalog, "")) != 266 || len(locations) != 266 {
 		t.Fatal("incorrect built-in catalog size")
 	}

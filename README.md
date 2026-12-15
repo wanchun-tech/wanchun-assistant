@@ -1,5 +1,27 @@
 # 万椿设备调试助手
 
+当前版本 0.7.14（构建号 714）
+
+[下载正式版 APK / Download signed APK](https://github.com/wanchun-tech/wanchun-assistant/releases/latest/download/wanchun-assistant-mygo-arm64-v8a.apk) · Android 8+ · ARM64
+
+正式版包名为 `com.piliang.batch`。升级前建议导出重要表格。旧版正式应用数据归入默认项目，独立验收版数据需通过项目包导入。项目包包含现场资料，请勿公开上传。
+
+1. 在「项目」选择机构，再到「入库」导入 Excel 或按楼层、房间、床位生成表格。编号可保留、跳过或替换数字 4。
+2. 集中扫描二维码或条形码，多码时选择目标再确认。完成后在「配网」选择区域，核对网络后分批处理。
+3. X1 和 L4P 支持蓝牙配网。其他型号可登记。设备位置来自当前项目，绑定和在线核验在原业务平台完成。
+
+The production app uses `com.piliang.batch`. Export important sheets before upgrading. Existing production records stay in the default project. Import separate acceptance data via project packages. Keep site data private.
+
+1. Select a site and import Excel or generate floor, room and bed labels. Keep, skip or replace the digit 4.
+2. Scan QR or linear barcodes, choose among multiple results and confirm. Provision by area after checking the network.
+3. X1 and L4P support Bluetooth provisioning. Other models support registration. Locations come from the active project. Bind and verify online status on the existing platform.
+
+[验收流程与本地构建 / Acceptance and local build](docs/acceptance.md) · [发布流程 / Release workflow](batch-scanner/mygoPreview/README.md)
+
+<details><summary>历史版本 0.7.14 文档 / Archived release notes</summary>
+
+# 万椿设备调试助手
+
 养老机构设备现场调试用的手机工具，一个 App 里两个模块：
 
 - **批量入库** — 扫码按房间 / 床位顺序把设备编码填进 Excel，可分享或导出。
@@ -42,7 +64,7 @@
 
 App 安装包在本仓库 [Releases](https://github.com/wanchun-tech/wanchun-assistant/releases) 下载（附件名 `wanchun-assistant-mygo-arm64-v8a.apk`），支持 Android 8.0 及以上。传到手机安装；后续版本直接覆盖升级。
 
-当前版本 0.7.14（构建号 714），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
+历史版本 0.7.14（构建号 714），MyGo 版：底部三个页签「入库」「配网」「设置」，「检查更新」在「设置」页，0.7.9 起界面改为澎湃OS 4 风格，
 包名 `com.piliang.batch` 与数据格式不变，可直接覆盖升级旧版。应用内更新走 GitHub Releases 和内置加速源。
 
 正式版使用 [MyGo GitHub Actions 发布流程](batch-scanner/mygoPreview/README.md#构建和测试)。
@@ -76,3 +98,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File batch-scanner/mygoPreview/to
 Android 部分需要 JDK 21、Android SDK 平台 36、Build Tools 36.0.0、完整的 Android NDK 和 Go 1.27.3。单元测试覆盖 XLSX 导入导出、表格编号、文件名、BluFi 帧（对比厂家参考帧）、清单解析与位置反查。
 
 MyGo 版的锁定工具链、构建及验收步骤见 [Android MyGo 正式版](batch-scanner/mygoPreview/README.md)。
+
+</details>

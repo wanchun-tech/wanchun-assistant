@@ -9,7 +9,7 @@ import (
 
 const (
 	tabBarHeight = 64
-	tabBarInset  = 20
+	tabBarInset  = 8
 	tabBarGap    = 10
 	tabHeight    = 52
 )
@@ -54,20 +54,39 @@ func appView(window func() *mygo.Window) {
 	theme.Radius = 16
 	ui.Current().SetTheme(theme)
 
+	fieldApp(window)
+}
+func panels(window func() *mygo.Window, f *field) {
 	const (
-		inventory = iota
+		projects = iota
+		inventory
 		network
 		settings
 	)
-	selected := ui.NewSignal(inventory)
+	selected := ui.NewSignal(projects)
 	current := ui.NewSignal[*workbook](nil)
 	safe := ui.Current().SafeArea()
 	room := func() float32 { return tabPageBottom(safe.Get().Bottom) }
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Padding(8, 16), s.Width(s.Fill)).Children(func() {
+			cardTitle(func() string {
+				f.rev.Get()
+				n := f.site.Name
+				if w := current.Get(); w != nil {
+					n += " · " + w.name
+				}
+				return n
+			})
+		})
+		tabPage(func() bool { return selected.Get() == projects }, room, func() {
+			f.window = window
+			f.visible = func() bool { return selected.Get() == projects }
+			f.projectPage()
+		})
 		// Hidden keeps each panel's elements and lifecycle intact when switching.
 		inventoryVisible := func() bool { return selected.Get() == inventory }
 		tabPage(inventoryVisible, room, func() {
-			inventoryView(window, current, inventoryVisible)
+			inventoryView(window, current, inventoryVisible, f)
 		})
 		networkVisible := func() bool { return selected.Get() == network }
 		tabPage(networkVisible, room, func() {
@@ -79,7 +98,7 @@ func appView(window func() *mygo.Window) {
 					}
 				}
 				return codes
-			}, networkVisible)
+			}, networkVisible, f)
 		})
 		tabPage(func() bool { return selected.Get() == settings }, room, func() {
 			settingsView()
@@ -108,12 +127,12 @@ func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets]) {
 	ui.Row().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > keyboardInset }).
 		Style(s.Position(s.Absolute), s.Left(tabBarInset), s.Right(tabBarInset), s.Bottom(tabBarGap),
 			s.Height(tabBarHeight), s.Radius(tabBarHeight/2), s.Align(s.Center),
-			s.Padding(0, 10), s.Gap(4), s.BorderWidth(1), s.BorderColor(s.RGBA(82, 98, 123, 0.23))).
+			s.Padding(0, 4), s.Gap(2), s.BorderWidth(1), s.BorderColor(s.RGBA(82, 98, 123, 0.23))).
 		Material(tabBarGlass{glass.Blur{Radius: 20}}).Children(func() {
 		for i, item := range []struct {
 			label string
 			icon  *ui.SVG
-		}{{"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
+		}{{"项目", ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20V4h8l2 3h8v13z"/></svg>`))}, {"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
 			active := func() bool { return selected.Get() == i }
 			color := func() s.Color {
 				if active() {

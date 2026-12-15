@@ -21,10 +21,11 @@ internal class BlufiReports {
         val payload = if (previous == null) frame.payload else previous.toByteArray() + frame.payload
         return when (frame.subType) {
             Blufi.SUBTYPE_NEG -> BlufiReport.Negotiated(payload)
-            Blufi.SUBTYPE_WIFI_STATUS -> BlufiReport.Wifi(if (payload.size == 3) {
-                ProvisionOutcome.fail("设备连不上这个 WiFi（密码或频段不对）")
-            } else {
-                ProvisionOutcome.ok()
+            Blufi.SUBTYPE_WIFI_STATUS -> BlufiReport.Wifi(when {
+                payload.size < 3 -> ProvisionOutcome.fail("待复查：状态回报不完整")
+                payload[1].toInt()==1 -> ProvisionOutcome.fail("设备未连接 WiFi，请核对网络与密码")
+                payload.size>=4 && payload[1].toInt()==0 -> ProvisionOutcome.ok()
+                else -> ProvisionOutcome.fail("待复查：未确认联网状态")
             })
             Blufi.SUBTYPE_ERROR_REPORT -> {
                 val code = payload.firstOrNull()?.toInt()?.and(0xff) ?: 0xff

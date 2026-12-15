@@ -11,7 +11,7 @@ func TestProvisionDataCompatibility(t *testing.T) {
 	if err := json.Unmarshal([]byte(legacy), &data); err != nil {
 		t.Fatal(err)
 	}
-	want := Record{Time: 123, Code: "000007", Label: "201 · 1床", OK: true, Message: "已联网"}
+	want := Record{SSID: "fixture", Attempts: 2, Time: 123, Code: "000007", Label: "201 · 1床", OK: true, Message: "已联网"}
 	if data.Concurrency != 2 || data.RetryOnce || len(data.History) != 1 || data.History[0] != want {
 		t.Fatalf("unexpected provision data: %+v", data)
 	}

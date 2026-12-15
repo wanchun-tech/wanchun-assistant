@@ -67,7 +67,7 @@ class WanchunDocuments : MyGoPlugin {
         }
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(XLSX)
+            .setType(if(source.extension=="wanchun") "application/octet-stream" else XLSX)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             .putExtra(Intent.EXTRA_TITLE, source.name)
         try {
@@ -140,7 +140,7 @@ class WanchunDocuments : MyGoPlugin {
                 Thread {
                     try {
                         val folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                        val target = DocumentsContract.createDocument(resolver, folder, XLSX, source.name)
+                        val target = DocumentsContract.createDocument(resolver, folder, if (source.extension=="wanchun") "application/octet-stream" else XLSX, source.name)
                             ?: throw IOException("could not create export document")
                         try {
                             val output = resolver.openOutputStream(target, "wt") ?: throw IOException("no document stream")
@@ -198,8 +198,8 @@ class WanchunDocuments : MyGoPlugin {
             try {
                 val name = displayName ?: resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                if (name.isNullOrBlank() || !name.endsWith(".xlsx", ignoreCase = true)) {
-                    reply.failure(PluginFailure("InvalidWorkbook", "请选择扩展名为 .xlsx 的文件"))
+                if (name.isNullOrBlank() || !name.endsWith(if (target.extension == "wanchun") ".wanchun" else ".xlsx", ignoreCase = true)) {
+                    reply.failure(PluginFailure("InvalidWorkbook", "所选文件类型不匹配"))
                     return@Thread
                 }
                 val input = resolver.openInputStream(uri) ?: throw IOException("no workbook stream")

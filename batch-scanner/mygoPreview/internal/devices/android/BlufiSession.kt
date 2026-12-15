@@ -58,7 +58,7 @@ class BlufiSession(
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (this@BlufiSession.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-                val error = IllegalStateException("蓝牙连接断开（GATT $status）")
+                val error = IllegalStateException("待复查：蓝牙连接断开（GATT $status）")
                 connectionFailure = error
                 connected?.completeExceptionally(error)
                 servicesReady?.completeExceptionally(error)
@@ -198,7 +198,7 @@ class BlufiSession(
         onLog("已下发 WiFi 信息，等待设备联网…")
 
         return withTimeoutOrNull(WIFI_TIMEOUT_MS) { wifiResult!!.await() }
-            ?: ProvisionOutcome.fail("设备未回报联网结果（超时）")
+            ?: ProvisionOutcome.fail("待复查：设备未回报联网结果（超时）")
     }
 
     private suspend fun send(frames: List<BlufiFrame>) {
@@ -305,8 +305,8 @@ class BlufiSession(
     private fun friendly(error: Throwable): String {
         val text = error.message.orEmpty()
         return when {
-            text.contains("GATT 133") || text.contains("133") -> "蓝牙链路卡住（GATT 133）：关掉手机蓝牙再打开，然后重试"
-            text.contains("断开") -> "连接中途断开：信号太弱，或设备刚被别的手机连上。靠近后重试"
+            text.contains("GATT 133") || text.contains("133") -> "待复查：蓝牙链路卡住（GATT 133）：关掉手机蓝牙再打开，然后重试"
+            text.contains("断开") -> "待复查：连接中途断开：信号太弱，或设备刚被别的手机连上。靠近后重试"
             text.isBlank() -> "蓝牙异常，请靠近设备后重试"
             else -> text
         }

@@ -15,6 +15,7 @@ const maxTableRows = 10_000
 type numberingRule struct {
 	prefix, start, width, suffix string
 	skipFour                     bool
+	replaceFour                  string
 }
 
 func (rule numberingRule) labels(count int) ([]string, error) {
@@ -31,6 +32,11 @@ func (rule numberingRule) labels(count int) ([]string, error) {
 	if err != nil || width < 0 || width > 9 {
 		return nil, fmt.Errorf("补零位数须在 0 到 9 之间")
 	}
+	replacement := strings.TrimSpace(rule.replaceFour)
+	if rule.replaceFour != "" && (replacement == "" || strings.ContainsAny(replacement, "4 \r\n\t") || len([]rune(replacement)) > 8 || strings.ContainsFunc(replacement, unicode.IsControl)) {
+		return nil, fmt.Errorf("替代内容须为 1–8 字，不能含 4 或空格")
+	}
+	seen := map[string]bool{}
 	labels := make([]string, 0, count)
 	for len(labels) < count {
 		if digits := strconv.Itoa(number); rule.skipFour {
@@ -38,7 +44,16 @@ func (rule numberingRule) labels(count int) ([]string, error) {
 				number, _ = strconv.Atoi(digits[:at] + "5" + strings.Repeat("0", len(digits)-at-1))
 			}
 		}
-		labels = append(labels, fmt.Sprintf("%s%0*d%s", strings.TrimSpace(rule.prefix), width, number, strings.TrimSpace(rule.suffix)))
+		digits := fmt.Sprintf("%0*d", width, number)
+		if replacement != "" {
+			digits = strings.ReplaceAll(digits, "4", replacement)
+		}
+		label := strings.TrimSpace(rule.prefix) + digits + strings.TrimSpace(rule.suffix)
+		if seen[label] {
+			return nil, fmt.Errorf("替代后编号 %s 重复，请调整替代内容", label)
+		}
+		seen[label] = true
+		labels = append(labels, label)
 		number++
 	}
 	return labels, nil
@@ -63,6 +78,9 @@ func makeWorkbook(name string, rooms, beds []string) (*workbook, error) {
 	if len(rooms) == 0 || len(rooms)*max(1, len(beds)) > maxTableRows {
 		return nil, fmt.Errorf("一张表须有 1 到 %d 个登记位置", maxTableRows)
 	}
+	return makeRows(name, rooms, beds, nil)
+}
+func makeRows(name string, rooms, beds []string, custom [][]string) (*workbook, error) {
 	var sheet bytes.Buffer
 	fmt.Fprintf(&sheet, `<worksheet xmlns="%s"><sheetData>`, mainNS)
 	row := 0
@@ -76,7 +94,11 @@ func makeWorkbook(name string, rooms, beds []string) (*workbook, error) {
 		}
 		sheet.WriteString("</row>")
 	}
-	if len(beds) == 0 {
+	if custom != nil {
+		for _, r := range custom {
+			writeRow(r...)
+		}
+	} else if len(beds) == 0 {
 		writeRow("房间号", "设备编码")
 		for _, room := range rooms {
 			writeRow(room, "")
@@ -112,5 +134,5 @@ func makeWorkbook(name string, rooms, beds []string) (*workbook, error) {
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	return readWorkbook(name+".xlsx", data.Bytes())
+	return mappedWorkbook(name+".xlsx", data.Bytes(), mapping{Mixed: custom != nil})
 }

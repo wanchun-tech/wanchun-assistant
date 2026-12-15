@@ -157,6 +157,7 @@ func openZIP(data []byte) (*zip.Reader, map[string]*zip.File, error) {
 }
 
 type slot struct {
+	building, floor    string
 	row, column        int
 	room, bed, device  string
 	code, originalCode string
@@ -164,12 +165,22 @@ type slot struct {
 }
 
 type workbook struct {
+	mapping                mapping
 	name, sheet, sheetPath string
 	source                 []byte
 	slots                  []slot
 }
 
+type mapping struct {
+	Sheet                                           string
+	Header, Building, Floor, Room, Bed, Code, Model int
+	Mixed                                           bool
+}
+
 func readWorkbook(name string, data []byte) (*workbook, error) {
+	return mappedWorkbook(name, data, mapping{})
+}
+func mappedWorkbook(name string, data []byte, m mapping) (*workbook, error) {
 	_, files, err := openZIP(data)
 	if err != nil {
 		return nil, err
@@ -217,6 +228,9 @@ func readWorkbook(name string, data []byte) (*workbook, error) {
 	}
 	if sheets := manifest.sheetChild("sheets"); sheets != nil {
 		for _, sheet := range sheets.sheetChildren("sheet") {
+			if m.Sheet != "" && m.Sheet != sheet.attr("", "name") {
+				continue
+			}
 			id := sheet.attr(officeNS, "id")
 			if id == "" {
 				id = sheet.attr(strictOffice, "id")
@@ -232,8 +246,8 @@ func readWorkbook(name string, data []byte) (*workbook, error) {
 			if err != nil {
 				return nil, err
 			}
-			if slots := readSlots(page.sheetChild("sheetData"), shared); len(slots) > 0 {
-				return &workbook{name: name, source: data, sheet: sheet.attr("", "name"), sheetPath: sheetPath, slots: slots}, nil
+			if slots := mappedSlots(page.sheetChild("sheetData"), shared, m); len(slots) > 0 {
+				return &workbook{mapping: m, name: name, source: data, sheet: sheet.attr("", "name"), sheetPath: sheetPath, slots: slots}, nil
 			}
 		}
 	}
@@ -290,7 +304,7 @@ func cellText(cell *element, shared []string) string {
 	return strings.TrimSpace(text.String())
 }
 
-func readSlots(data *element, shared []string) []slot {
+func mappedSlots(data *element, shared []string, m mapping) []slot {
 	if data == nil {
 		return nil
 	}
@@ -309,19 +323,28 @@ func readSlots(data *element, shared []string) []slot {
 		order = append(order, row)
 	}
 	slices.Sort(order)
+	var buildingColumn, floorColumn int
 	var header, roomColumn, bedColumn, codeColumn, typeColumn, labelColumn int
 	for _, row := range order {
-		if row > 20 {
+		if m.Header > 0 && row != m.Header {
+			continue
+		}
+		buildingColumn, floorColumn = 0, 0
+		if m.Header == 0 && row > 20 {
 			break
 		}
 		roomColumn, bedColumn, codeColumn, typeColumn, labelColumn = 0, 0, 0, 0, 0
 		for column, value := range rows[row] {
 			switch value {
-			case "房间号":
+			case "楼栋", "楼号", "楼栋名称":
+				buildingColumn = column
+			case "楼层", "所在楼层", "楼层名称":
+				floorColumn = column
+			case "房间号", "房号", "房间", "房间名称":
 				roomColumn = max(roomColumn, column)
-			case "床位号":
+			case "床位号", "床号", "床位":
 				bedColumn = max(bedColumn, column)
-			case "设备编码", "设备编号":
+			case "设备编码", "设备编号", "SN", "sn", "设备序列号", "编码":
 				codeColumn = max(codeColumn, column)
 			case "设备类型", "设备型号":
 				typeColumn = max(typeColumn, column)
@@ -329,7 +352,15 @@ func readSlots(data *element, shared []string) []slot {
 				labelColumn = max(labelColumn, column)
 			}
 		}
-		if roomColumn != 0 && codeColumn != 0 {
+		for _, pair := range []struct {
+			dst *int
+			v   int
+		}{{&roomColumn, m.Room}, {&bedColumn, m.Bed}, {&codeColumn, m.Code}, {&typeColumn, m.Model}, {&buildingColumn, m.Building}, {&floorColumn, m.Floor}} {
+			if pair.v != 0 {
+				*pair.dst = max(0, pair.v)
+			}
+		}
+		if codeColumn != 0 && (roomColumn != 0 || m.Mixed) {
 			header = row
 			break
 		}
@@ -348,11 +379,11 @@ func readSlots(data *element, shared []string) []slot {
 		if roomCell != "" {
 			room = roomCell
 		}
-		if room == "" || (bedColumn > 0 && bed == "") || (bedColumn == 0 && roomCell == "") {
+		if (roomColumn == 0 && cells[codeColumn] == "") || (roomColumn != 0 && (room == "" || (bedColumn > 0 && bed == "" && (!m.Mixed || roomCell == "")) || (bedColumn == 0 && roomCell == ""))) {
 			continue
 		}
 		device := strings.TrimSpace(cells[typeColumn] + " " + cells[labelColumn])
-		slots = append(slots, slot{device: device, row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn], originalCode: cells[codeColumn]})
+		slots = append(slots, slot{building: cells[buildingColumn], floor: cells[floorColumn], device: device, row: row, column: codeColumn, room: room, bed: bed, code: cells[codeColumn], originalCode: cells[codeColumn]})
 	}
 	return slots
 }

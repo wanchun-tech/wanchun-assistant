@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/camera"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -44,14 +44,19 @@ func (s slot) locationLabel() string {
 }
 
 func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPosition], active func() bool,
-	busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(*scanPosition, string, string),
+	busy *ui.Signal[bool], status *ui.Signal[string], closePanel func(), confirm func(*scanPosition, string, string), site *site,
 ) {
 	view := ui.Current()
-	preview := ui.NewSignal[*camera.Camera](nil)
+	preview := ui.NewSignal[*scanner.Camera](nil)
+	choices := ui.NewSignalFunc([]scanner.Choice(nil), nil)
 	capturing := ui.NewSignal(false)
-	draft := newCameraScanDraft(position, mygo.Haptics.Light)
+	draft := newCameraScanDraft(position, func() {
+		if !site.MuteVibration {
+			mygo.Haptics.Light()
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	var cam *camera.Camera
+	var cam *scanner.Camera
 	var photoTimeout *time.Timer
 	closed := false
 	ui.OnCleanup(func() {
@@ -65,7 +70,7 @@ func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPositio
 		}
 	})
 	canAccept := func() bool {
-		return !closed && active() && !busy.Get() && !capturing.Get() && !draft.present()
+		return len(choices.Get()) == 0 && !closed && active() && !busy.Get() && !capturing.Get() && !draft.present()
 	}
 	capture := func() {
 		if cam == nil || !canAccept() {
@@ -92,8 +97,9 @@ func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPositio
 			// JPEG can still be removed. Camera destruction unbinds ImageCapture.
 			path, err := c.TakePhoto(context.Background())
 			var raw string
+			var group []scanner.Choice
 			if err == nil {
-				raw, err = scanner.ReadCameraPhoto(context.Background(), path)
+				raw, group, err = scanner.ReadCameraPhoto(context.Background(), path)
 			}
 			view.Post(func() {
 				if finished {
@@ -112,18 +118,68 @@ func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPositio
 					status.Set(fmt.Sprintf("拍照识码失败：%v。请靠近后重试，或关闭相机后从图片识别。", err))
 					return
 				}
+				if len(group) > 1 {
+					choices.Set(group)
+					status.Set("请选择本次需要登记的码")
+					return
+				}
 				if draft.accept(raw) {
+					if site.Continuous && draft.code.Get() != "" {
+						v := draft.code.Get()
+						if duplicateRegistration(position.Get().table, v) == "" {
+							confirm(position.Get(), v, raw)
+							return
+						}
+					}
 					status.Set("请核对位置与编码后确认")
 				}
 			})
 		}()
 	}
 
+	choicePanel(choices, func(raw string) {
+		if draft.accept(raw) {
+			status.Set("已选择，请核对后确认")
+		}
+	}, func() { draft.reset(); status.Set("请重新对准标签") })
 	cameraResultEditor(draft, position, func() bool { return closed || !active() || busy.Get() }, func() {
 		status.Set("请移开旧码后重新对准，也可拍照识码")
 	}, confirm)
 	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		cameraPreview(preview.Get()).Hidden(draft.present)
+		cameraPreview(preview.Get()).Hidden(func() bool { return draft.present() || len(choices.Get()) > 0 })
+		ui.Show(func() bool { return len(choices.Get()) == 0 && !draft.present() }, func() {
+			hint := ui.NewSignal("轻触画面对焦，或使用中心对焦")
+			pending := ui.NewSignal(false)
+			button := func(label, key string, n int) ui.Element {
+				return quietAction(label).Disabled(func() bool { return pending.Get() || busy.Get() || capturing.Get() }).OnClick(func() {
+					if closed || cam == nil {
+						return
+					}
+					c := cam
+					pending.Set(true)
+					go func() {
+						ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+						defer done()
+						msg, e := c.Control(ctx, key, n)
+						view.Post(func() {
+							if closed {
+								return
+							}
+							pending.Set(false)
+							if e != nil {
+								hint.Set("操作未完成，请稍后再试")
+								return
+							}
+							hint.Set(msg)
+						})
+					}()
+				})
+			}
+			caption(hint)
+			actionPair(func() ui.Element { return button("手电开关", "torch", 0) }, func() ui.Element { return button("中心对焦", "focus", 0) })
+			actionPair(func() ui.Element { return button("1× 原始", "zoom", 1) }, func() ui.Element { return button("2× 放大", "zoom", 2) })
+			actionPair(func() ui.Element { return button("3× 放大", "zoom", 3) }, func() ui.Element { return button("4× 放大", "zoom", 4) })
+		})
 	})
 	actionPair(func() ui.Element {
 		return quietAction("关闭相机").OnClick(closePanel)
@@ -144,17 +200,38 @@ func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPositio
 				status.Set(fmt.Sprintf("无法打开相机：%v。可从图片识别。", err))
 				return
 			}
-			c, err := camera.New(window(), camera.Options{OnCode: func(code camera.Code) {
+			c, err := scanner.NewCamera(window(), func(code scanner.Code) {
+				if code.Hint != "" {
+					if canAccept() {
+						status.Set(code.Hint)
+					}
+					return
+				}
 				if !canAccept() {
 					return
 				}
 				generation := draft.generation
 				view.Post(func() {
+					if canAccept() && generation == draft.generation && len(code.Choices) > 1 {
+						choices.Set(code.Choices)
+						status.Set("多码入镜 · 请选择后确认")
+						return
+					}
 					if canAccept() && draft.acceptLive(code.Text, generation) {
+						if site.Continuous && draft.code.Get() != "" {
+							v := draft.code.Get()
+							if duplicateRegistration(position.Get().table, v) == "" {
+								confirm(position.Get(), v, code.Text)
+								return
+							}
+							draft.reset()
+							status.Set("重复编码，请移开旧码")
+							return
+						}
 						status.Set("请核对位置与编码后确认")
 					}
 				})
-			}})
+			})
 			if err != nil {
 				closePanel()
 				status.Set(fmt.Sprintf("无法打开相机：%v。可从图片识别。", err))
@@ -162,7 +239,7 @@ func cameraScanPanel(window func() *mygo.Window, position ui.Reader[*scanPositio
 			}
 			cam = c
 			preview.Set(c)
-			status.Set("请对准单个二维码。实时未读出时，可点拍照识码。")
+			status.Set("对准单个二维码或条形码。小标签可放大或拍照识别。")
 		})
 	}()
 }
@@ -240,5 +317,17 @@ func cameraResultEditor(draft *cameraScanDraft, position ui.Reader[*scanPosition
 			draft.reset()
 			onRetry()
 		}, func(value, raw string) { confirm(target, value, raw) })
+	})
+}
+
+func choicePanel(items *ui.Signal[[]scanner.Choice], selectCode func(string), cancel func()) {
+	ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
+		cardTitle("发现多个码 · 已暂停自动登记")
+		caption("按画面从上到下排列，核对原文后点选。")
+		ui.For(items, func(c scanner.Choice) string { return c.Text }, func(c scanner.Choice) {
+			caption(c.Text)
+			actionRow(c.Position + " · " + c.Kind + " · " + deviceCode(c.Text)).OnClick(func() { items.Set(nil); selectCode(c.Text) })
+		})
+		quietAction("取消选择 / 重新识别").OnClick(func() { items.Set(nil); cancel() })
 	})
 }

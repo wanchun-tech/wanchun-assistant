@@ -43,7 +43,24 @@ class WanchunPreviewDevices : MyGoPlugin {
     private var discovered = emptyMap<String, String>()
     private var cancelledThrough = 0L
 
+    private var voice: android.speech.tts.TextToSpeech?=null
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        if(method=="feedback"){
+            val app=PluginHost.activity?.applicationContext
+            if(app!=null){
+                if(args.optBoolean("sound")) runCatching {
+                    val tone=android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,60)
+                    tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP,100)
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({tone.release()},250)
+                }
+                if(args.optBoolean("voice")){
+                    fun speak(){voice?.speak(args.optString("speech"),android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"next")}
+                    if(voice==null) voice=android.speech.tts.TextToSpeech(app){if(it==0)speak()} else speak()
+                }
+            }
+            reply.success(null)
+            return
+        }
         if (method == "filesDirectory") {
             val directory = PluginHost.activity?.filesDir
             if (directory == null) {
@@ -59,7 +76,7 @@ class WanchunPreviewDevices : MyGoPlugin {
                 reply.failure(PluginFailure("NoActivity", "配网记录不可用"))
             } else {
                 try {
-                    val store = ProvisionStore(activity)
+                    val store = ProvisionStore(activity,args.optString("Site","legacy"))
                     if (method == "clearHistory") {
                         check(active == null)
                         store.clearHistory()
@@ -68,7 +85,7 @@ class WanchunPreviewDevices : MyGoPlugin {
                     }
                     val settings = store.settings()
                     reply.success(JSONObject().put("concurrency", settings.optInt("concurrency", 5))
-                        .put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.history()))
+                        .put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.snapshot()))
                 } catch (_: Exception) {
                     reply.failure(PluginFailure("ReadFailed", "无法读取配网设置或历史"))
                 }
@@ -243,7 +260,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             return
         }
         val activity = operation.activity
-        val store = ProvisionStore(activity)
+        val store = ProvisionStore(activity,args.optString("Site","legacy"))
         val settings = store.settings()
         if (!saveOnly) store.history() // Surface damaged history before starting connections.
         val ssid = EditText(activity).apply {
@@ -253,7 +270,7 @@ class WanchunPreviewDevices : MyGoPlugin {
         }
         val password = EditText(activity).apply {
             hint = "Wi-Fi 密码（开放网络可留空）"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSingleLine = true
             setText(settings.optString("password"))
@@ -264,10 +281,47 @@ class WanchunPreviewDevices : MyGoPlugin {
             setPadding(padding, 0, padding, 0)
             addView(ssid)
             addView(password)
+            addView(android.widget.Button(activity).apply {
+                text="附近的 2.4 GHz 网络"
+                setOnClickListener {
+                    requestPreciseLocation(operation,"wifi",{ fine,_ ->
+                        val names=if(fine) runCatching {
+                            @Suppress("DEPRECATION")
+                            activity.applicationContext.getSystemService(WifiManager::class.java).scanResults
+                                .filter { it.frequency in 2400..2500 }.map { it.SSID }.filter { it.isNotBlank() }.distinct().sorted()
+                        }.getOrDefault(emptyList()) else emptyList()
+                        if(names.isEmpty()) ssid.error="系统暂无附近网络，请开启定位或手动填写"
+                        else AlertDialog.Builder(activity).setItems(names.toTypedArray()) { _, i ->
+                            ssid.setText(names[i]);password.setText(store.networks().optString(names[i]))
+                        }.show()
+                    },{ssid.error="无法申请定位权限"})
+                }
+            })
+            val networks=store.networks()
+            val options=networks.keys().asSequence().toList().sorted().toTypedArray()
+            addView(android.widget.Button(activity).apply {
+                text="选择已存网络（保存后设为默认）"
+                setOnClickListener {
+                    AlertDialog.Builder(activity).setItems(options) { _, i ->
+                        ssid.setText(options[i])
+                        password.setText(networks.optString(options[i]))
+                    }.show()
+                }
+            })
+            if(saveOnly) addView(android.widget.Button(activity).apply {
+                text="移除已存网络"
+                setOnClickListener {
+                    AlertDialog.Builder(activity).setTitle("选择要移除的网络").setItems(options) { _, i ->
+                        runCatching { store.forget(options[i]) }.onSuccess {
+                            if(release(operation)) operation.reply.success(null)
+                        }.onFailure { ssid.error="未能删除网络" }
+                    }.show()
+                }
+            })
         }
         val dialog = AlertDialog.Builder(activity)
             .setTitle(if (saveOnly) "Wi-Fi 设置" else if (addresses.size == 1) "单台 Wi-Fi 配网" else "给 ${addresses.size} 台设备配网")
-            .setView(content)
+            .setView(android.widget.ScrollView(activity).apply { addView(content) })
             .setNegativeButton("取消", null)
             .setNeutralButton("读取当前 Wi-Fi", null)
             .setPositiveButton(if (saveOnly) "保存设置" else "开始", null)
@@ -350,6 +404,9 @@ class WanchunPreviewDevices : MyGoPlugin {
         val results = runBatch(addresses, concurrency, retryOnce,
             attempt = { address, attempt ->
                 update(address, if (attempt == 1) "正在配网" else "正在重试")
+                store.checkpoint(JSONObject().put("code",discovered[address]).put("label",labels.optString(address))
+                    .put("ssid",ssid).put("t",System.currentTimeMillis()).put("ok",false)
+                    .put("message","待复查：任务中断或未收到结果"))
                 val device = adapter.getRemoteDevice(address)
                 BlufiSession(operation.activity.applicationContext, device, ssid, password).run()
             },

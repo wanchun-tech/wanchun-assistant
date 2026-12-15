@@ -23,6 +23,7 @@ type Device struct {
 }
 
 type ProvisionRequest struct {
+	Site        string
 	Labels      map[string]string `json:"labels,omitempty"`
 	Batch       bool              `json:"batch,omitempty"`
 	ID          string            `json:"id"`
@@ -39,11 +40,13 @@ type Result struct {
 }
 
 type Record struct {
-	Label   string `json:"label"`
-	Time    int64  `json:"t"`
-	Code    string `json:"code"`
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
+	SSID     string
+	Attempts int
+	Label    string `json:"label"`
+	Time     int64  `json:"t"`
+	Code     string `json:"code"`
+	OK       bool   `json:"ok"`
+	Message  string `json:"message"`
 }
 
 type ProvisionData struct {
@@ -52,9 +55,9 @@ type ProvisionData struct {
 	History     []Record `json:"history"`
 }
 
-func ReadProvisionData(ctx context.Context) (ProvisionData, error) {
+func ReadProvisionData(ctx context.Context, site string) (ProvisionData, error) {
 	var response ProvisionData
-	err := mygo.Native(plugin).Call(ctx, "provisionData", nil, &response)
+	err := mygo.Native(plugin).Call(ctx, "provisionData", map[string]string{"Site": site}, &response)
 	return response, err
 }
 
@@ -91,8 +94,8 @@ func ReadProgress(ctx context.Context, id string) ([]Progress, error) {
 	return response.Progress, err
 }
 
-func ClearHistory(ctx context.Context) error {
-	return mygo.Native(plugin).Call(ctx, "clearHistory", nil, nil)
+func ClearHistory(ctx context.Context, site string) error {
+	return mygo.Native(plugin).Call(ctx, "clearHistory", map[string]string{"Site": site}, nil)
 }
 
 func SaveSettings(ctx context.Context, request ProvisionRequest) error {
