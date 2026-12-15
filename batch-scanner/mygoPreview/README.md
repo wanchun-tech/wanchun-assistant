@@ -28,7 +28,9 @@ gh workflow run mygo-release.yml --ref main
 
 默认递增补丁和 Android 构建号。可用 `-f version=0.8.0` 指定更高版本，或用 `-f "notes=中文发行说明"` 补充说明。补丁达到 99 后指定下一版本。仅传 `-f dry_run=true` 时，工作流使用正式证书，只在 runner 内构建和核验。
 
-GitHub 的 `mygo-release` 环境仅开放给 `main` 分支，环境 Secrets 为 `MYGO_SIGNING_KEYSTORE`（仅包含 `mygo-release` 条目的 Base64 PKCS#12）及 `MYGO_SIGNING_PASSWORD`（该条目与容器共用密码）。工作流检查正式证书指纹、APK 与 ELF 的 16 KiB 对齐、更新 JSON 和附件摘要，再将版本提交与 tag 原子推送，最后从草稿发布为 Latest 并复核。发布任务中断时，从原运行选择重新运行失败的任务，以复用已核验的附件和草稿。
+GitHub 的 `mygo-release` 环境仅开放给 `main` 分支，正式签名读取仓库内的 `signing/mygo-release.p12`，使用环境 Secret `MYGO_SIGNING_PASSWORD` 解锁，并核对 `signing/mygo-release.der`。其他主机可直接触发同一工作流，无需本机密钥。工作流检查正式证书指纹、APK 与 ELF 的 16 KiB 对齐、更新 JSON 和附件摘要，再将版本提交与 tag 原子推送，最后从草稿发布为 Latest 并复核。发布任务中断时，从原运行选择重新运行失败的任务，以复用已核验的附件和草稿。
+
+Any authorized host can dispatch the release workflow on main. It unlocks the repository PKCS#12 file using the MYGO_SIGNING_PASSWORD environment secret and checks the certificate against signing/mygo-release.der. No local signing setup is needed.
 
 发版成功后，在本地主工作区执行 `git pull --ff-only origin main` 和 `git fetch origin --tags` 同步版本提交与标签。本地打包仅用于开发和设备验证。
 

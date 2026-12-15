@@ -99,7 +99,6 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
           TEST_SIGNING: ${{ inputs.test_signing }}
-          SIGNING_KEYSTORE: ${{ !inputs.test_signing && secrets.MYGO_SIGNING_KEYSTORE || '' }}
           SIGNING_PASSWORD: ${{ !inputs.test_signing && secrets.MYGO_SIGNING_PASSWORD || '' }}
         run: |
           umask 077
@@ -116,13 +115,14 @@ jobs:
               -alias mygo-release | sha256sum | cut -d ' ' -f 1)
             echo "TEST_SIGNER=$digest" >> "$GITHUB_ENV"
           else
-            if [[ -z "$SIGNING_KEYSTORE" || -z "$SIGNING_PASSWORD" ]]; then
-              echo 'mygo-release 环境缺少正式签名 Secrets' >&2
+            if [[ -z "$SIGNING_PASSWORD" ]]; then
+              echo 'mygo-release 环境缺少 MYGO_SIGNING_PASSWORD' >&2
               exit 1
             fi
-            printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > "$keystore"
+            keystore="$MYGO_PROJECT/signing/mygo-release.p12"
+            keytool -exportcert -keystore "$keystore" -storetype PKCS12 -storepass:env SIGNING_PASSWORD \
+              -alias mygo-release | cmp - "$MYGO_PROJECT/signing/mygo-release.der"
           fi
-          unset SIGNING_KEYSTORE
           apk="$MYGO_PROJECT/build/arm64-v8a/android/wanchun-assistant-mygo-$VERSION.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
             --ks-key-alias mygo-release --ks-pass env:SIGNING_PASSWORD --out "$apk.signed" "$apk"

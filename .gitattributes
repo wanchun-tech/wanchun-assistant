@@ -4,3 +4,5 @@
 *.apk binary
 *.png binary
 *.jpg binary
+*.p12 binary
+*.der binary
