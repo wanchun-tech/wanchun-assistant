@@ -70,7 +70,7 @@ func (spot location) matches(kind, floor, room, building string) bool {
 		(room == "" || spot.room == room)
 }
 
-func deviceTools(codes func() []string, visible func() bool, f *field) {
+func deviceTools(codes func() []string, visible func() bool, f *field, scanNearby *func(), floor *ui.Signal[string]) {
 	building := ui.NewSignal("")
 
 	view := ui.Current()
@@ -81,7 +81,7 @@ func deviceTools(codes func() []string, visible func() bool, f *field) {
 	list := ui.NewSignal(f.site.Queue)
 	filter := ui.NewSignal("")
 	kind := ui.NewSignal("全部类型")
-	floor := ui.NewSignal("")
+
 	room := ui.NewSignal("")
 	spots := ui.NewMemoFunc(func() map[string]location {
 		v := f.spots()
@@ -291,26 +291,39 @@ func deviceTools(codes func() []string, visible func() bool, f *field) {
 	}
 
 	onlyFailed := ui.NewSignal(false)
-	pageTitle("配网")
-	ui.Switch(onlyFailed, "只重试明确失败设备")
-	caption("已成功与待复查设备默认跳过。恢复任务请重新扫描并核对网络。")
+	pageTitle("批量配网")
+	ui.Row().Style(s.Background(func() s.Color { return layerTint(view, true) }), s.Padding(14), s.Radius(18), s.Gap(12), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+		ui.Icon(networkIcon).Style(s.Width(28), s.Height(28), s.TextColor(s.Palette.Accent))
+		ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(4)).Children(func() {
+			cardTitle("附近设备")
+			caption(func() string {
+				scope := floor.Get()
+				if scope == "" {
+					scope = "全部楼层"
+				}
+				return fmt.Sprintf("%s · 附近 %d 台 · 清单 %d 台", scope, len(visibleDevices.Get()), len(filteredCodes()))
+			})
+		})
+	})
 	sectionCard("扫描与状态", func() {
 		caption("安卓扫描需要使用期间的精确定位权限。应用只扫描附近蓝牙设备，不读取或上传位置。")
-		primaryAction("扫描附近设备").Disabled(busy).OnClick(scan)
-		action("暂停 / 停止当前操作").Disabled(func() bool { return !busy.Get() }).OnClick(cancel)
+		*scanNearby = scan
+		ui.Show(busy, func() { action("暂停 / 停止当前操作").OnClick(cancel) })
 		ui.Text(status)
 		ui.Show(func() bool { return progress.Get() != "" }, func() { caption(progress) })
 		ui.For(visibleDevices, func(device devices.Device) string { return device.Address }, func(device devices.Device) {
 			actionRow(fmt.Sprintf("%s · %s · %d dBm", device.Name+" · "+locationLabel(device.Name), device.Address, device.RSSI)).
 				Style(s.Background(func() s.Color {
 					if selected.Get() == device.Address {
-						return accentTint
+						return layerTint(view, true)
 					}
-					return surfaceTint
+					return layerTint(view, false)
 				})).Disabled(busy).OnClick(func() { selected.Set(device.Address) })
 		})
 	})
 	sectionCard("单台与批量配网", func() {
+		ui.Switch(onlyFailed, "只重试明确失败设备")
+		caption("已成功与待复查设备默认跳过。恢复任务请重新扫描并核对网络。")
 		ui.Text(func() string {
 			if selected.Get() == "" {
 				return "尚未选择单台设备"

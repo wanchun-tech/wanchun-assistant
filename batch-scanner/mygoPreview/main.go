@@ -98,7 +98,7 @@ func registrationEditor(candidate scanCandidate, table func() *workbook, unavail
 	}, func() ui.Element { return bindConfirm(primaryAction("确认填入")) })
 }
 
-func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool, f *field) {
+func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], visible func() bool, f *field, startCamera *func()) {
 	tables := f.tables
 	selected := ui.NewSignal(-1)
 	ready := ui.NewSignal(false)
@@ -359,7 +359,15 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 	}
 	unavailable := func() bool { return busy.Get() || position.Get() == nil }
 
-	pageTitle("入库")
+	var scannerCard ui.Element
+	*startCamera = func() {
+		scannerCard.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+		if !unavailable() && visible() && !cameraOpen.Get() {
+			status.Set("正在准备相机…")
+			cameraOpen.Set(true)
+		}
+	}
+	pageTitle("设备入库")
 	f.scanSettings()
 	f.importPanel(addTable)
 	caption(func() string { return fmt.Sprintf("%d 张表", len(tables.Get())) })
@@ -419,18 +427,13 @@ func inventoryView(window func() *mygo.Window, current *ui.Signal[*workbook], vi
 			return strings.Join(lines, "\n")
 		})
 	})
-	sectionCard("扫码登记", func() {
+	scannerCard = sectionCard("扫码登记", func() {
 		ui.Show(func() bool { return position.Get() != nil }, func() {
 			cardTitle(func() string { return position.Get().label() })
 		})
 		caption(status)
 		ui.Show(func() bool { return !cameraOpen.Get() }, func() {
-			primaryAction("扫描二维码或条形码").Disabled(unavailable).OnClick(func() {
-				if !unavailable() && visible() {
-					status.Set("正在准备相机…")
-					cameraOpen.Set(true)
-				}
-			})
+			primaryAction("扫描二维码或条形码").Disabled(unavailable).OnClick(*startCamera)
 			action("从图片识别二维码或条形码").Disabled(unavailable).OnClick(doScanImage)
 			choicePanel(imageChoices, applyScan, func() { status.Set("已取消选择") })
 			ui.Show(func() bool { return len(imageChoices.Get()) == 0 }, func() {

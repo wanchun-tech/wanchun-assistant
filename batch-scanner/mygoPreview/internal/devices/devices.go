@@ -23,6 +23,7 @@ type Device struct {
 }
 
 type ProvisionRequest struct {
+	Network     string `json:"network,omitempty"`
 	Site        string
 	Labels      map[string]string `json:"labels,omitempty"`
 	Batch       bool              `json:"batch,omitempty"`
@@ -50,6 +51,8 @@ type Record struct {
 }
 
 type ProvisionData struct {
+	Networks    []string `json:"networks"`
+	SSID        string   `json:"ssid"`
 	Concurrency int      `json:"concurrency"`
 	RetryOnce   bool     `json:"retryOnce"`
 	History     []Record `json:"history"`

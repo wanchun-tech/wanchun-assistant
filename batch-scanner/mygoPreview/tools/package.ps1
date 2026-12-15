@@ -21,7 +21,7 @@ $config = Get-Content -LiteralPath (Join-Path $project 'mygo.json') -Raw | Conve
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
 if (!$sdk) { throw 'Set ANDROID_HOME or ANDROID_SDK_ROOT' }
 $androidTools = Join-Path $sdk 'build-tools/36.0.0'
-$expectedSigner = '7b946b6579869e69bbfb814748c7a400acfae8a0f480f44d8ad5de81e8085d6c'
+$expectedSigner = '995dc4a93e7185bd5d7a64a8eb15ec8aecddf2b1f65de17855f9b74a5deac3f0'
 if ($TestSigner) {
     if ($Mode -ne 'Verify' -or $env:MYGO_RELEASE_DRY_RUN -cne 'true') {
         throw 'A test signer is only allowed in dry-run verification'

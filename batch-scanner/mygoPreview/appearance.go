@@ -23,7 +23,11 @@ type tabBarGlass struct{ glass.Blur }
 func (g tabBarGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 	g.Blur.PaintMaterial(p, box, radii)
 	// Use the same rounded bounds for the white tint and the backdrop blur.
-	p.FillRadii(box, radii, s.RGBA(255, 255, 255, 0.65))
+	if p.Theme().Dark {
+		p.FillRadii(box, radii, s.RGBA(26, 39, 60, 0.92))
+	} else {
+		p.FillRadii(box, radii, s.RGBA(255, 255, 255, 0.82))
+	}
 }
 
 var (
@@ -36,14 +40,14 @@ var (
 
 func appView(window func() *mygo.Window) {
 	theme := ui.LightTheme()
-	theme.Background = s.Hex("#F1F1F4")
+	theme.Background = s.Hex("#F4F6FA")
 	theme.Surface = surfaceTint
 	theme.SurfaceHover = s.Hex("#EFEFF4")
 	theme.SurfacePressed = s.Hex("#E9E9EE")
 	theme.Border = s.Hex("#E9E9EE")
-	theme.Text = s.Hex("#191919")
-	theme.TextMuted = s.Hex("#8A8A8E")
-	theme.Accent = s.Hex("#3482FF")
+	theme.Text = s.Hex("#142343")
+	theme.TextMuted = s.Hex("#64748B")
+	theme.Accent = s.Hex("#2563EB")
 	theme.AccentHover = s.Hex("#2978F2")
 	theme.AccentPressed = s.Hex("#246BDB")
 	theme.Focus = theme.Accent
@@ -52,7 +56,14 @@ func appView(window func() *mygo.Window) {
 	theme.Danger = s.Hex("#FF3B30")
 	theme.FontSize = 16
 	theme.Radius = 16
-	ui.Current().SetTheme(theme)
+	dark := ui.DarkTheme()
+	dark.Background = s.Hex("#101826")
+	dark.Surface = s.Hex("#1E2B40")
+	dark.Border = s.Hex("#30425C")
+	dark.Accent = s.Hex("#548DFF")
+	dark.FontSize = 16
+	dark.Radius = 16
+	ui.Current().SetThemes(theme, dark)
 
 	fieldApp(window)
 }
@@ -64,11 +75,13 @@ func panels(window func() *mygo.Window, f *field) {
 		settings
 	)
 	selected := ui.NewSignal(projects)
+	var startCamera, scanNearby func()
+	networkFloor := ui.NewSignal("")
 	current := ui.NewSignal[*workbook](nil)
 	safe := ui.Current().SafeArea()
 	room := func() float32 { return tabPageBottom(safe.Get().Bottom) }
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(s.Padding(8, 16), s.Width(s.Fill)).Children(func() {
+		ui.Row().Hidden(func() bool { return selected.Get() == projects }).Style(s.Padding(8, 16), s.Width(s.Fill)).Children(func() {
 			cardTitle(func() string {
 				f.rev.Get()
 				n := f.site.Name
@@ -81,15 +94,20 @@ func panels(window func() *mygo.Window, f *field) {
 		tabPage(func() bool { return selected.Get() == projects }, room, func() {
 			f.window = window
 			f.visible = func() bool { return selected.Get() == projects }
-			f.projectPage()
+			f.projectPage(func() { selected.Set(inventory); startCamera() }, func(v string) {
+				if !f.radio.Get() {
+					networkFloor.Set(v)
+				}
+				selected.Set(network)
+			}, func() { selected.Set(settings) })
 		})
 		// Hidden keeps each panel's elements and lifecycle intact when switching.
 		inventoryVisible := func() bool { return selected.Get() == inventory }
 		tabPage(inventoryVisible, room, func() {
-			inventoryView(window, current, inventoryVisible, f)
+			inventoryView(window, current, inventoryVisible, f, &startCamera)
 		})
 		networkVisible := func() bool { return selected.Get() == network }
-		tabPage(networkVisible, room, func() {
+		tabPage(networkVisible, func() float32 { return room() + 76 }, func() {
 			deviceTools(func() []string {
 				var codes []string
 				if w := current.Get(); w != nil {
@@ -98,12 +116,13 @@ func panels(window func() *mygo.Window, f *field) {
 					}
 				}
 				return codes
-			}, networkVisible, f)
+			}, networkVisible, f, &scanNearby, networkFloor)
 		})
 		tabPage(func() bool { return selected.Get() == settings }, room, func() {
 			settingsView()
 		})
-		bottomTabs(selected, safe)
+		networkDock(networkVisible, safe, f.radio, func() { scanNearby() })
+		bottomTabs(selected, safe, func() { selected.Set(inventory); startCamera() })
 	})
 }
 
@@ -118,11 +137,12 @@ func tabPageBottom(inset float32) float32 {
 func tabPage(visible func() bool, bottom func() float32, content func()) {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 		Role(ui.RoleTabPanel).Hidden(func() bool { return !visible() }).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16), s.PaddingBottom(bottom)).Children(content)
+		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12), s.PaddingBottom(bottom)).Children(content)
 	})
 }
 
-func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets]) {
+func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets], camera func()) {
+	ctx := ui.Current()
 	// Absolute offsets are relative to the app column inside MyGo's safe area.
 	ui.Row().Role(ui.RoleTabList).Hidden(func() bool { return safe.Get().Bottom > keyboardInset }).
 		Style(s.Position(s.Absolute), s.Left(tabBarInset), s.Right(tabBarInset), s.Bottom(tabBarGap),
@@ -133,18 +153,26 @@ func bottomTabs(selected *ui.Signal[int], safe ui.Reader[ui.Insets]) {
 			label string
 			icon  *ui.SVG
 		}{{"项目", ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20V4h8l2 3h8v13z"/></svg>`))}, {"入库", inventoryIcon}, {"配网", networkIcon}, {"设置", settingsIcon}} {
+			if i == 2 {
+				ui.Column().Role(ui.RoleButton).Label("扫码").OnClick(camera).Style(s.Width(48), s.Height(48), s.Radius(16), s.Background(s.Hex("#2563EB")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4m0-4h18"/></svg>`))).Style(s.Width(26), s.Height(26), s.TextColor(s.Hex("#FFFFFF")))
+				})
+			}
 			active := func() bool { return selected.Get() == i }
 			color := func() s.Color {
 				if active() {
-					return s.Hex("#174989")
+					return s.Hex("#2563EB")
 				}
-				return s.Hex("#283447")
+				if ctx.Theme().Dark {
+					return s.Hex("#C4D3E9")
+				}
+				return s.Hex("#71819A")
 			}
 			ui.Column().Role(ui.RoleTab).Label(item.label).Checked(active).OnClick(func() { selected.Set(i) }).
 				Style(s.Grow(1), s.Basis(0), s.Height(tabHeight), s.Radius(tabHeight/2),
 					s.Align(s.Center), s.Justify(s.Center), s.Gap(3), s.Background(func() s.Color {
 						if active() {
-							return s.Hex("#D7E7FF")
+							return s.Hex("#EAF2FF")
 						}
 						return s.Transparent
 					})).
@@ -168,9 +196,18 @@ func caption[V ui.StringValue](label V) ui.Element {
 	return ui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 }
 
-func sectionCard(title string, content func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(8), s.Radius(20),
-		s.Background(s.RGB(255, 255, 255))).Children(func() {
+func cardSurface() func() s.Color {
+	ctx := ui.Current()
+	return func() s.Color {
+		if ctx.Theme().Dark {
+			return s.Hex("#192539")
+		}
+		return s.Hex("#FFFFFF")
+	}
+}
+func sectionCard(title string, content func()) ui.Element {
+	return ui.Column().Style(s.Width(s.Fill), s.Padding(15), s.Gap(8), s.Radius(20),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(cardSurface())).Children(func() {
 		if title != "" {
 			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Semibold))
 		}
@@ -189,12 +226,12 @@ func labelled(el ui.Element, label string) ui.Element {
 
 func primaryAction(label string) ui.Element {
 	return labelled(ui.PrimaryButton(""), label).
-		Style(s.MinHeight(52), s.Radius(26), s.BorderWidth(0), s.FontWeight(s.Semibold))
+		Style(s.MinHeight(52), s.Radius(16), s.BorderWidth(0), s.FontWeight(s.Semibold))
 }
 
 func action(label string) ui.Element {
 	return labelled(ui.Button(""), label).
-		Style(s.MinHeight(48), s.Radius(24), s.BorderWidth(0), s.TextColor(s.Palette.Text))
+		Style(s.MinHeight(48), s.Radius(15), s.BorderWidth(0), s.TextColor(s.Palette.Text))
 }
 
 func actionRow(label string) ui.Element {
@@ -217,4 +254,9 @@ func dangerAction(label string) ui.Element {
 
 func quietAction(label string) ui.Element {
 	return action(label).Style(s.Background(s.RGBA(255, 255, 255, 0)), s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+}
+func networkDock(visible func() bool, safe ui.Reader[ui.Insets], busy *ui.Signal[bool], scan func()) {
+	ui.Column().Hidden(func() bool { return !visible() || safe.Get().Bottom > keyboardInset }).Style(s.Position(s.Absolute), s.Left(14), s.Right(14), s.Bottom(tabBarGap+tabBarHeight+10), s.Padding(7), s.Radius(23), s.Background(cardSurface())).Children(func() {
+		primaryAction("扫描附近设备").Style(s.Width(s.Fill)).Disabled(busy).OnClick(scan)
+	})
 }

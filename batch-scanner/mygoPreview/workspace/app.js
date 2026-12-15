@@ -1,0 +1,1285 @@
+/* 万椿设备调试助手 · Android 工作台 */
+(() => {
+  'use strict';
+  const D = {tables:[], sites:[], name:'',history:[]};
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const ic = (n, cls = '') => `<svg class="${cls}"><use href="#i-${n}"/></svg>`;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  let seed = 20261215;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+  /* ======================= 数据模型 ======================= */
+  const MODEL = { X1: { name: '生命体征 X1', short: 'X1', icon: 'heart' }, L4P: { name: '跌倒 L4P', short: 'L4P', icon: 'fall' } };
+  const STAGE = { empty: '未登记', reg: '待配网', net: '待核对', done: '已核对', warn: '待复查', bad: '需处理' };
+
+  const slots = () => D.tables.flatMap(t => t.slots);
+  const byId = id => slots().find(d => d.id === id);
+  const tableOf = d => D.tables.find(t => t.id === d.table);
+  const loc = d => d.room + (d.bed ? ' · ' + d.bed + '床' : '');
+  const bedLabel = d => d.bed ? d.bed + '床' : (d.model === 'L4P' ? '跌倒' : '—');
+  const floorName = f => f.replace(/(楼|F)$/i,"");
+  const floorBadge = f => f==="未分楼层"?f:floorName(f)+"F";
+  const floorKey = f => { const m = f.match(/^(\d+)(A?)/); return m ? +m[1] + (m[2] ? .5 : 0) : 99; };
+  const floors = () => [...new Set(slots().map(t => t.floor))].sort((a, b) => floorKey(a) - floorKey(b));
+  const roomNum = r => { const m = String(r).match(/(\d+)$/); return m ? +m[1] : 0; };
+
+  function stage(d) {
+    if (!d.code) return 'empty';
+    if (d.prov === '失败' || d.issue === '位置冲突' || d.check === '有差异') return 'bad';
+    if (d.prov === '待复查') return 'warn';
+    if (d.prov === '待配网') return 'reg';
+    if (d.check === '已核对') return 'done';
+    return 'net';
+  }
+  function badKind(d) {
+    if (d.prov === '失败') return '配网失败';
+    if (d.issue === '位置冲突') return '位置冲突';
+    if (d.check === '有差异') return '有差异';
+    if (d.prov === '待复查') return '待复查';
+    return '';
+  }
+  function lensStage(d, lens) {
+    if (lens === 'prov') { if (!d.code) return 'empty'; return { '成功': 'done', '失败': 'bad', '待复查': 'warn', '待配网': 'reg' }[d.prov]; }
+    if (lens === 'check') { if (!d.code || d.prov !== '成功') return 'empty'; return d.check === '已核对' ? 'done' : d.check === '有差异' ? 'bad' : 'net'; }
+    return stage(d);
+  }
+  function counts(list = slots()) {
+    const c = { total: list.length, empty: 0, reg: 0, net: 0, done: 0, warn: 0, bad: 0, filled: 0, provOk: 0, checked: 0 };
+    list.forEach(d => { c[stage(d)]++; if (d.code) c.filled++; if (d.code && d.prov === '成功') c.provOk++; if (d.code && d.check === '已核对') c.checked++; });
+    return c;
+  }
+  const roomsOf = f => {
+    const map = new Map();
+    slots().filter(d => d.floor === f).forEach(d => { if (!map.has(d.room)) map.set(d.room, []); map.get(d.room).push(d); });
+    return map;
+  };
+
+  const activity = [];
+
+  const ACT_STYLE = { scan: ['scan', 'var(--reg-s)', '#3567D9'], ok: ['wifi', 'var(--done-s)', 'var(--done)'], bad: ['alert', 'var(--bad-s)', 'var(--bad)'], check: ['check', 'var(--net-s)', '#16897A'], swap: ['swap', 'var(--warn-s)', '#B26F00'] };
+  const pushAct = (k, title, sub) => { activity.unshift({ t: now(), k, title, sub }); activity.length = Math.min(activity.length, 12); };
+
+  /* ======================= 界面状态 ======================= */
+  const S = {
+    tab: 'home', theme: 'light', homeFloor: 'ALL',
+    set: { continuous: true, sound: true, voice: false, mute: false, conc: 3, retry: true, hideChecks: false },
+    wifi:'选择网络',
+    inbox: 'fix', sel: new Set(), checkFloor: '全部',
+    tableFilter: {}, lens: 'all'
+  };
+  const P = { step: 'range', floors: new Set([]), rooms: null, types: new Set(['X1', 'L4P']), incl: false, found: [], missing: [], scanning: false, queue: [], lanes: [], done: [], running: false, paused: false, rf: 'ok', total: 0, history: [], label: '' };
+
+  /* ======================= 基础设施 ======================= */
+  const screen = $('#screen');
+  const viewsEl = $('#views');
+  const VIEWS = {};
+  ['home', 'sheets', 'prov', 'inbox'].forEach(t => { const v = document.createElement('div'); v.className = 'view'; v.dataset.tab = t; v.hidden = true; viewsEl.appendChild(v); VIEWS[t] = v; });
+
+  function toast(text, o = {}) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    const tone = o.tone || 'ok';
+    const colors = { ok: ['#3BE58D', '#052'], bad: ['#FF6B6F', '#fff'], info: ['var(--lime)', 'var(--lime-ink)'], warn: ['#F5B73B', '#3A2600'] }[tone];
+    el.innerHTML = `<span class="t-ic" style="background:${colors[0]};color:${colors[1]}">${ic(o.icon || (tone === 'bad' ? 'x' : tone === 'warn' ? 'alert' : 'check'))}</span><span class="t-txt">${text}</span>${o.action ? `<button>${o.action}</button>` : ''}`;
+    if (o.action) el.querySelector('button').onclick = () => { o.onAction(); kill(); };
+    $('#toasts').appendChild(el);
+    const kill = () => { el.classList.add('out'); setTimeout(() => el.remove(), 300); };
+    setTimeout(kill, o.ms || 2600);
+    const all = $$('.toast', $('#toasts')); if (all.length > 2) all[0].remove();
+  }
+
+  let actx;
+  function beep(ok = true) {
+    if (!S.set.sound) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const t = actx.currentTime;
+      (ok ? [880, 1320] : [420, 300]).forEach((f, i) => {
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(actx.destination);
+        g.gain.setValueAtTime(0.0001, t + i * .09); g.gain.exponentialRampToValueAtTime(.16, t + i * .09 + .015); g.gain.exponentialRampToValueAtTime(.0001, t + i * .09 + .12);
+        o.start(t + i * .09); o.stop(t + i * .09 + .14);
+      });
+    } catch (e) { /* noop */ }
+  }
+  function buzz() { if (!S.set.mute && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) { try { navigator.vibrate(22); } catch (e) { /* noop */ } } }
+  function speak(t) { if (!S.set.voice || !window.speechSynthesis) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-CN'; u.rate = 1.1; speechSynthesis.speak(u); } catch (e) { /* noop */ } }
+
+  function countUp(root) {
+    $$('[data-count]', root).forEach(el => {
+      const to = +el.dataset.count, dur = 900, t0 = performance.now();
+      const step = t => { const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3); el.textContent = Math.round(to * e); if (p < 1 && el.isConnected) requestAnimationFrame(step); };
+      el.textContent = '0'; requestAnimationFrame(step);
+      setTimeout(() => { if (el.isConnected) el.textContent = to; }, dur + 100);
+    });
+  }
+
+  /* ---------- 页面栈 ---------- */
+  const pages = [];
+  function push(name, params = {}) {
+    const el = document.createElement('div'); el.className = 'page';
+    const pg = { name, params, el };
+    pages.push(pg); $('#stack').appendChild(el); renderPage(pg, true); chrome();
+    return pg;
+  }
+  function renderPage(pg, first) {
+    const st = pg.el.scrollTop;
+    pg.el.innerHTML = PAGES[pg.name].render(pg.params);
+    pg.el.scrollTop = st;
+    PAGES[pg.name].mount && PAGES[pg.name].mount(pg.el, pg.params, first);
+  }
+  function pop() { const pg = pages.pop(); if (!pg) return; pg.el.classList.add('out'); setTimeout(() => pg.el.remove(), 320); chrome(); }
+  function popAll() { while (pages.length) pages.pop().el.remove(); chrome(); }
+
+  /* ---------- 弹层 ---------- */
+  const sheets = [];
+  function openSheet(render, opts = {}) {
+    const el = document.createElement('div'); el.className = 'sheet';
+    el.innerHTML = '<div class="grab"><i></i></div><div class="sheet-body"></div>';
+    const sh = { el, body: $('.sheet-body', el), render, opts };
+    sh.body.innerHTML = render();
+    $('#sheets').appendChild(el); sheets.push(sh);
+    $('#scrim').classList.add('on');
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('on')));
+    opts.mount && opts.mount(sh.body);
+    dragClose(sh);
+    return sh;
+  }
+  function closeSheet(sh = sheets[sheets.length - 1]) {
+    if (!sh) return;
+    sheets.splice(sheets.indexOf(sh), 1);
+    sh.el.classList.remove('on'); sh.el.style.transform = '';
+    setTimeout(() => sh.el.remove(), 430);
+    if (!sheets.length) $('#scrim').classList.remove('on');
+    sh.opts.onClose && sh.opts.onClose();
+  }
+  function closeAllSheets() { while (sheets.length) closeSheet(); }
+  function rerenderSheets() { sheets.forEach(sh => { if (sh.opts.static) return; const st = sh.body.scrollTop; sh.body.innerHTML = sh.render(); sh.body.scrollTop = st; sh.opts.mount && sh.opts.mount(sh.body); }); }
+  function dragClose(sh) {
+    const g = $('.grab', sh.el); let y0 = null, dy = 0;
+    g.addEventListener('pointerdown', e => { y0 = e.clientY; dy = 0; sh.el.classList.add('drag'); g.setPointerCapture(e.pointerId); });
+    g.addEventListener('pointermove', e => { if (y0 === null) return; dy = Math.max(0, e.clientY - y0); sh.el.style.transform = `translateY(${dy}px)`; });
+    const end = () => { if (y0 === null) return; y0 = null; sh.el.classList.remove('drag'); if (dy > 110) closeSheet(sh); else sh.el.style.transform = ''; };
+    g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  }
+  $('#scrim').addEventListener('click', () => closeSheet());
+  const sheetHead = (title, sub) => `<div class="sheet-head"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><button class="sheet-close" data-a="closeSheet" aria-label="关闭">${ic('close')}</button></div>`;
+
+  /* ---------- 外框 ---------- */
+  let overlayKind = null;
+  function chrome() {
+    const hideTab = pages.length > 0 || !!overlayKind;
+    $('#tabbar').classList.toggle('hide', hideTab);
+    $('#statusbar').classList.toggle('light', overlayKind === 'scan');
+    Object.entries(VIEWS).forEach(([k, v]) => v.classList.toggle('dim', pages.length > 0 && k === S.tab));
+    runPill();
+  }
+  function renderTabbar() {
+    const c = counts();
+    const fix = c.bad + c.warn;
+    $('#tabbar').innerHTML = `
+      <button class="tab ${S.tab === 'home' ? 'on' : ''}" data-a="tab" data-t="home">${ic('site')}<span>现场</span></button>
+      <button class="tab ${S.tab === 'sheets' ? 'on' : ''}" data-a="tab" data-t="sheets">${ic('sheet')}<span>台账</span></button>
+      <button class="fab" data-a="scan" aria-label="扫码登记">${ic('scan')}</button>
+      <button class="tab ${S.tab === 'prov' ? 'on' : ''}" data-a="tab" data-t="prov">${ic('wifi')}<span>配网</span></button>
+      <button class="tab ${S.tab === 'inbox' ? 'on' : ''}" data-a="tab" data-t="inbox" aria-label="待办，${fix} 台需处理">${ic('inbox')}<span>待办</span>${fix ? `<i class="badge">${fix}</i>` : ''}</button>`;
+  }
+  function switchTab(t, enter = true) {
+    if (pages.length) popAll();
+    S.tab = t;
+    Object.entries(VIEWS).forEach(([k, v]) => { v.hidden = k !== t; });
+    renderView(t, enter);
+    renderTabbar(); chrome();
+  }
+  function renderView(t, enter) {
+    const v = VIEWS[t]; const st = v.scrollTop;
+    v.innerHTML = VIEW[t]();
+    if (enter) { v.scrollTop = 0; v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); countUp(v); setTimeout(() => v.classList.remove('enter'), 900); }
+    else v.scrollTop = st;
+    MOUNT[t] && MOUNT[t](v, enter);
+  }
+  function refresh() {
+    renderView(S.tab, false);
+    pages.forEach(pg => renderPage(pg, false));
+    rerenderSheets(); renderTabbar(); chrome();
+  }
+
+  /* ======================= 视图：现场 ======================= */
+  const segBar = (c, dark) => {
+    const parts = [['done', c.done], ['net', c.net], ['reg', c.reg], ['warn', c.warn], ['bad', c.bad], ['empty', c.empty]];
+    return `<div class="seg">${parts.filter(p => p[1]).map(([k, n]) => `<i class="c-${k}" style="flex:${n} 1 0;${dark && k === 'empty' ? 'background:rgba(255,255,255,.14)!important' : ''}"></i>`).join('')}</div>`;
+  };
+  function nextActions() {
+    const c = counts(); const out = [];
+    if (c.bad + c.warn) {
+      const f = slots().filter(d => d.code && d.prov === '失败').length, k = slots().filter(d => d.issue === '位置冲突').length, x = slots().filter(d => d.check === '有差异').length, w = slots().filter(d => d.code && d.prov === '待复查').length;
+      out.push({ a: 'tab', t: 'inbox', icon: 'alert', bg: 'var(--bad-s)', fg: 'var(--bad)', title: `处理 ${c.bad + c.warn} 台异常设备`, p: [f && `失败 ${f}`, w && `待复查 ${w}`, k && `冲突 ${k}`, x && `有差异 ${x}`].filter(Boolean).join(' · '), cta: '去处理' });
+    }
+    const t = D.tables.find(t => t.slots.some(s => !s.code));
+    if (t) { const e = t.slots.filter(s => !s.code); out.push({ a: 'scan', table: t.id, icon: 'scan', bg: 'var(--reg-s)', fg: '#3567D9', title: `${t.floor}还剩 ${e.length} 个空位`, p: `从 ${loc(e[0])} 开始，扫完自动跳下一床`, cta: '继续扫码' }); }
+    const pend = floors().map(f => [f, slots().filter(d => d.floor === f && d.supported && !d.issue && d.prov === '待配网').length]).sort((a, b) => b[1] - a[1])[0];
+    if (pend && pend[1]) out.push({ a: 'provFloor', floor: pend[0], icon: 'bt', bg: 'var(--lime)', fg: 'var(--lime-ink)', title: `${pend[0]} ${pend[1]} 台待配网`, p: `蓝牙批量下发，${S.set.conc} 路并发，失败自动重试`, cta: '去配网' });
+    if (c.net) out.push({ a: 'inboxCheck', icon: 'check', bg: 'var(--net-s)', fg: '#16897A', title: `${c.net} 台等待平台核对`, p: '在业务平台确认上线后，批量标记已核对', cta: '去核对' });
+    return out;
+  }
+  const VIEW = {};
+  const MOUNT = {};
+  VIEW.home = () => {
+    const allC = counts();
+    const fl = floors().slice().reverse();
+    const activeF = S.homeFloor === 'ALL' ? null : S.homeFloor;
+    const curList = activeF ? slots().filter(d => d.floor === activeF) : slots();
+    const cur = counts(curList);
+    const curPct = cur.total ? Math.round(cur.done / cur.total * 100) : 0;
+    const label = activeF ? `${floorBadge(activeF)} · ${cur.total} 台` : `整栋 ${allC.total} 台`;
+    const fix = allC.bad + allC.warn;
+    const nextSlot=curList.find(d=>!d.code)||slots().find(d=>!d.code);const scanT=nextSlot?tableOf(nextSlot):D.tables.find(t=>t.slots.some(s=>!s.code))||D.tables.at(-1);
+    const emptySlots = scanT ? scanT.slots.filter(s => !s.code) : [];
+    const pend = floors().map(f => [f, slots().filter(d => d.floor === f && d.supported && !d.issue && d.prov === '待配网').length]).sort((a, b) => b[1] - a[1])[0] || ['', 0];
+    const failN = slots().filter(d => d.code && d.prov === '失败').length;
+    const warnN = slots().filter(d => d.code && d.prov === '待复查').length;
+    const confN = slots().filter(d => d.issue === '位置冲突').length;
+    const openFloor = activeF || fl[0] || '';
+    const last = activity[0];
+    return `
+    <div class="home-top">
+      <button class="home-site" data-a="sites">
+        <b>${esc(D.name)}${ic('down')}</b>
+        <small>${label} · 整体完工 ${curPct}%</small>
+      </button>
+      <div class="home-acts">
+        <button class="icon-btn" data-a="search" aria-label="搜索">${ic('search')}</button>
+        <button class="icon-btn" data-a="settings" aria-label="设置">${ic('gear')}</button>
+      </div>
+    </div>
+
+    <div class="fpills">
+      <button class="fpill ${!activeF ? 'on' : ''}" data-a="homeFloor" data-floor="ALL">全部楼层</button>
+      ${fl.map(f => `<button class="fpill ${activeF === f ? 'on' : ''}" data-a="homeFloor" data-floor="${f}">${floorBadge(f)}</button>`).join('')}
+    </div>
+
+    <section class="space-card">
+      <div class="sc-nums">
+        <div><b><i style="font-style:normal" data-count="${cur.filled}">${cur.filled}</i><span>/${cur.total}</span></b><small><i class="c-reg"></i>已登记</small></div>
+        <div><b><i style="font-style:normal" data-count="${cur.provOk}">${cur.provOk}</i><span>/${cur.filled || 0}</span></b><small><i class="c-net"></i>配网成功</small></div>
+        <div><b><i style="font-style:normal" data-count="${cur.checked}">${cur.checked}</i><span>/${cur.provOk || 0}</span></b><small><i class="c-done"></i>平台核对</small></div>
+      </div>
+      <div class="bands">
+        ${fl.map(f => {
+          const list = slots().filter(d => d.floor === f);
+          const fc = counts(list);
+          const fFix = fc.bad + fc.warn;
+          const fPct = fc.total ? Math.round(fc.done / fc.total * 100) : 0;
+          return `<button class="band ${activeF === f ? 'hi' : ''}" data-a="floor" data-floor="${f}">
+            <span class="band-f">${floorBadge(f)}</span>
+            <span class="band-track">
+              ${fc.done ? `<i class="c-done" style="flex:${fc.done}"></i>` : ''}
+              ${fc.net ? `<i class="c-net" style="flex:${fc.net}"></i>` : ''}
+              ${fc.reg ? `<i class="c-reg" style="flex:${fc.reg}"></i>` : ''}
+              ${fFix ? `<i class="c-bad" style="flex:${fFix}"></i>` : ''}
+              ${fc.empty ? `<i style="flex:${fc.empty};background:transparent"></i>` : ''}
+            </span>
+            <span class="band-r ${fFix ? 'bad' : fPct >= 80 ? 'ok' : 'mid'}">${fFix ? fFix + ' 异常' : fPct + '%'}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="sc-foot">
+        <span>${fl.length?'点上方胶囊切数据 · 点楼层进走廊':'导入或新建台账后显示楼层'}</span>
+        <button data-a="${fl.length?'floor':'newTable'}" data-floor="${openFloor}">${fl.length?'进入走廊平面':'新建台账'}${ic('right')}</button>
+      </div>
+    </section>
+
+    <div class="sec"><h3>高频作业</h3><small>四项一屏直达</small></div>
+    <div class="act-grid-4">
+      <button class="acard" data-a="tab" data-t="inbox">
+        <div class="ac-top"><span class="ac-ic" style="background:var(--bad-s);color:var(--bad)">${ic('alert')}</span><span class="ac-n" style="color:var(--bad)">${fix}</span></div>
+        <div><b>异常处理</b><small>${[failN && `失败 ${failN}`, warnN && `复查 ${warnN}`, confN && `冲突 ${confN}`].filter(Boolean).join(' · ') || '暂无异常'}</small></div>
+      </button>
+      <button class="acard" data-a="${nextSlot?'scanAt':'scan'}" data-id="${nextSlot?.id||''}" data-table="${scanT ? scanT.id : ''}">
+        <div class="ac-top"><span class="ac-ic" style="background:var(--reg-s);color:var(--reg)">${ic('scan')}</span><span class="ac-n" style="color:var(--reg)">${emptySlots.length}</span></div>
+        <div><b>${nextSlot?.floor||scanT?.floor||''}扫码入库</b><small>${emptySlots.length ? `从 ${loc(nextSlot||emptySlots[0])} 继续` : scanT?'已全部登记':'先建台账'}</small></div>
+      </button>
+      <button class="acard" data-a="provFloor" data-floor="${pend[0]}">
+        <div class="ac-top"><span class="ac-ic" style="background:var(--net-s);color:var(--net)">${ic('bt')}</span><span class="ac-n" style="color:var(--net)">${pend[1]}</span></div>
+        <div><b>${pend[0]}批量配网</b><small>蓝牙 ${S.set.conc} 路并发下发</small></div>
+      </button>
+      <button class="acard" data-a="inboxCheck">
+        <div class="ac-top"><span class="ac-ic" style="background:var(--done-s);color:var(--done)">${ic('check')}</span><span class="ac-n" style="color:var(--done)">${allC.net}</span></div>
+        <div><b>平台核对</b><small>勾选批量标记在线</small></div>
+      </button>
+    </div>
+
+    ${last ? `<div class="last-log"><i></i><span>最近：<b>${esc(last.title)}</b> · ${esc(last.sub)}</span><time>${last.t}</time></div>` : ''}
+
+    <div class="sec"><h3>作业动态</h3><small>${activity.length} 条记录</small></div>
+    <section class="feed">${activity.slice(0, 5).map(a => { const s = ACT_STYLE[a.k]; return `
+      <div class="feed-row"><span class="feed-ic" style="background:${s[1]};color:${s[2]}">${ic(s[0])}</span><span><b>${esc(a.title)}</b><small>${esc(a.sub)}</small></span><time>${a.t}</time></div>`; }).join('')}</section>`;
+  };
+
+  /* ======================= 页面：楼层走廊 ======================= */
+  const PAGES = {};
+  const thumbPos = {};
+  function slideThumb(wrap, key) {
+    const on = $('button.on', wrap), th = $('.lens-thumb', wrap); if (!on || !th) return;
+    const prev = thumbPos[key];
+    const next = [on.offsetLeft, on.offsetWidth];
+    if (prev && (prev[0] !== next[0])) {
+      th.style.transition = 'none'; th.style.left = prev[0] + 'px'; th.style.width = prev[1] + 'px'; void th.offsetWidth; th.style.transition = '';
+    }
+    th.style.left = next[0] + 'px'; th.style.width = next[1] + 'px';
+    thumbPos[key] = next;
+  }
+  const navbar = (title = '', right = '') => `<div class="navbar"><button class="icon-btn ghost" data-a="back" aria-label="返回">${ic('back')}</button><div class="nb-title">${title}</div>${right || '<span class="nb-sp"></span>'}</div>`;
+  function devDot(d, lens) {
+    const st = lensStage(d, lens);
+    return `<span class="dev-dot c-${st} ${d.model === 'L4P' ? 'l4p' : ''}" title="${esc(loc(d))} ${STAGE[st]}">${d.model === 'L4P' ? ic('fall') : `<span class="num" style="font-size:10.5px;font-weight:700">${d.bed || '·'}</span>`}</span>`;
+  }
+  function roomTile(f, room, list, lens) {
+    const st = list.map(d => lensStage(d, lens));
+    const bad = st.includes('bad'), warn = st.includes('warn'), all = st.every(s => s === 'done');
+    const cls = bad ? 'r-bad' : warn ? 'r-warn' : all ? 'r-allDone' : '';
+    const flag = bad ? `<span class="room-flag" style="background:var(--bad);color:#fff">${ic('alert')}</span>` : warn ? `<span class="room-flag" style="background:var(--warn);color:#fff">${ic('clock')}</span>` : all ? `<span class="room-flag" style="background:var(--done);color:#fff">${ic('check')}</span>` : '';
+    return `<button class="room ${cls}" data-a="room" data-floor="${f}" data-room="${room}"><span class="room-top"><span class="room-no">${room}</span>${flag}</span><span class="room-devs">${list.map(d => devDot(d, lens)).join('')}</span></button>`;
+  }
+  const LENS = [['all', '施工进度'], ['prov', '配网'], ['check', '平台核对']];
+  const LENS_LEGEND = {
+    all: ['done', 'net', 'reg', 'warn', 'bad', 'empty'],
+    prov: [['done', '成功'], ['reg', '待配网'], ['warn', '待复查'], ['bad', '失败'], ['empty', '未登记']],
+    check: [['done', '已核对'], ['net', '待核对'], ['bad', '有差异'], ['empty', '未配网']]
+  };
+  PAGES.floor = {
+    render: ({ floor }) => {
+      const rooms = roomsOf(floor); const list = slots().filter(d => d.floor === floor); const c = counts(list);
+      const keys = [...rooms.keys()];
+      const odd = keys.filter(r => roomNum(r) % 2 === 1), even = keys.filter(r => roomNum(r) % 2 === 0);
+      const lens = S.lens;
+      const pend = list.filter(d => d.code && d.prov !== '成功').length;
+      const empty = list.filter(d => !d.code).length;
+      const lg = LENS_LEGEND[lens].map(x => Array.isArray(x) ? x : [x, STAGE[x]]);
+      return `${navbar('', `<button class="icon-btn ghost" data-a="search" aria-label="搜索">${ic('search')}</button>`)}
+      <div class="floor-head"><div class="big">${floorName(floor)}<small>楼</small></div>
+        <div class="floor-stats"><div><small>登记</small><b>${c.filled}<span style="font-size:12px;color:var(--ink-3)">/${c.total}</span></b></div><div><small>配网成功</small><b>${c.provOk}</b></div><div><small>已核对</small><b>${c.checked}</b></div></div></div>
+      <div class="lens" id="lens">${LENS.map(([k, n]) => `<button class="${lens === k ? 'on' : ''}" data-a="lens" data-lens="${k}">${n}</button>`).join('')}<i class="lens-thumb"></i></div>
+      <section class="plan">
+        <div class="plan-ends"><span>${ic('lift')}电梯厅</span><span>单号 ← 走廊 → 双号</span><span>${ic('stairs')}楼梯</span></div>
+        <div class="plan-grid">
+          <div class="plan-col">${odd.map(r => roomTile(floor, r, rooms.get(r), lens)).join('')}</div>
+          <div class="corridor"><span class="you" id="you" title="建议从这里开始">${ic('route')}</span></div>
+          <div class="plan-col">${even.map(r => roomTile(floor, r, rooms.get(r), lens)).join('')}</div>
+        </div>
+        <div class="plan-legend">${lg.map(([k, n]) => `<span><i class="c-${k}"></i>${n}</span>`).join('')}<span style="margin-left:auto">${ic('route')} 建议从这里开始</span></div>
+      </section>
+      <div class="dock">
+        <button class="btn line" data-a="scanAt" data-id="${list.find(d=>!d.code)?.id||''}" ${empty ? '' : 'disabled'}>${ic('scan')}${empty ? `扫码 ${empty} 空位` : '已全部登记'}</button>
+        <button class="btn primary" data-a="provFloor" data-floor="${floor}" ${pend ? '' : 'disabled'}>${ic('bt')}${pend ? `配网 ${pend} 台` : '已全部配网'}</button>
+      </div>`;
+    },
+    mount: (el, { floor }) => {
+      slideThumb($('#lens', el), 'floor');
+      const rooms = roomsOf(floor);
+      const target = [...rooms.entries()].find(([, l]) => l.some(d => !d.code || d.prov !== '成功' || stage(d) === 'bad'));
+      const you = $('#you', el);
+      if (target) {
+        const tile = $(`.room[data-room="${target[0]}"]`, el);
+        const grid = $('.plan-grid', el);
+        you.style.top = (tile.offsetTop - grid.offsetTop + tile.offsetHeight / 2 - 11) + 'px';
+      } else you.style.display = 'none';
+    }
+  };
+
+  /* ---------- 房间弹层 ---------- */
+  function roomSheet(floor, room) {
+    return () => {
+      const list = roomsOf(floor).get(room) || [];
+      const c = counts(list);
+      const empty = list.filter(d => !d.code).length, pend = list.filter(d => d.code && d.prov !== '成功').length, net = list.filter(d => stage(d) === 'net').length;
+      return `${sheetHead(`${room} 房`, `${floor} · ${list.length} 个点位${c.bad + c.warn ? ` · <b style="color:var(--bad)">${c.bad + c.warn} 台需处理</b>` : ''}`)}
+      <div class="list">${list.map(d => devRow(d)).join('')}</div>
+      <div class="btn-row" style="margin-top:14px">
+        ${empty ? `<button class="btn primary" data-a="scanAt" data-id="${list.find(d => !d.code).id}">${ic('scan')}扫码 ${empty} 个空位</button>` : ''}
+        ${pend ? `<button class="btn ${empty ? '' : 'primary'}" data-a="provRoom" data-floor="${floor}" data-room="${room}">${ic('bt')}配网这间</button>` : ''}
+        ${net ? `<button class="btn ${empty || pend ? '' : 'primary'}" data-a="checkRoom" data-floor="${floor}" data-room="${room}">${ic('check')}${net} 台已核对</button>` : ''}
+        ${!empty && !pend && !net ? `<button class="btn" data-a="closeSheet">${ic('check')}这间已完工</button>` : ''}
+      </div>`;
+    };
+  }
+  function devRow(d, extra = '') {
+    const st = stage(d);
+    const label = st === 'bad' ? badKind(d) : STAGE[st];
+    return `<button class="row" data-a="dev" data-id="${d.id}">
+      <span class="model-ic c-${st} ${d.model === 'L4P' ? 'l4p' : ''}" ${st === 'empty' ? 'style="color:var(--ink-3)"' : ''}>${ic(MODEL[d.model].icon)}</span>
+      <span class="row-main"><b>${extra || `${bedLabel(d)} · ${MODEL[d.model].name}`}</b><small class="${d.code ? 'mono' : ''}">${d.code || '空位 · 第 ' + d.row + ' 行'}</small></span>
+      <span class="row-end"><span class="pill p-${st}">${label}</span>${ic('right')}</span></button>`;
+  }
+
+  /* ---------- 设备护照 ---------- */
+  function devSheet(id) {
+    return () => {
+      const d = byId(id); if (!d) return '';
+      const st = stage(d); const t = tableOf(d);
+      if (!d.code) {
+        return `<div class="passport bg-empty"><div class="pp-top"><span class="pp-model">${ic(MODEL[d.model].icon)}${MODEL[d.model].name}</span><span>第 ${d.row} 行 · ${esc(t.name)}</span></div>
+          <div class="pp-code" style="opacity:.7">— 空位 —</div><div class="pp-loc">${d.floor}${ic('right')}${d.room}${d.bed ? ic('right') + d.bed + '床' : ''}</div><span class="pp-state">未登记</span></div>
+          <button class="btn lime block" data-a="scanAt" data-id="${d.id}">${ic('scan')}从这个位置开始扫码</button>`;
+      }
+      const provSt = d.prov === '成功' ? 'ok' : d.prov === '失败' ? 'bad' : d.prov === '待复查' ? 'warn' : 'cur';
+      const chkSt = d.check === '已核对' ? 'ok' : d.check === '有差异' ? 'bad' : d.prov === '成功' ? 'cur' : '';
+      const issueOn = d.issueState;
+      return `
+      <div class="passport bg-${st}">
+        <div class="pp-top"><span class="pp-model">${ic(MODEL[d.model].icon)}${MODEL[d.model].name}</span><span>第 ${d.row} 行 · ${esc(t.name.replace('.xlsx', ''))}</span></div>
+        <div class="pp-code">${d.code}<button data-a="copy" data-text="${d.code}" aria-label="复制编码">${ic('copy')}</button></div>
+        <div class="pp-loc">${d.floor}${ic('right')}${d.room} 房${d.bed ? ic('right') + d.bed + '床' : ''}</div>
+        <span class="pp-state">${st === 'bad' ? badKind(d) : STAGE[st]}</span>
+      </div>
+      <div class="steps3">
+        <div class="st3 ok"><span class="st3-dot">${ic('check')}</span><b>登记</b><small>${d.regAt || '刚刚'}</small></div>
+        <div class="st3 ${provSt}"><span class="st3-dot">${provSt === 'ok' ? ic('check') : provSt === 'bad' ? ic('x') : provSt === 'warn' ? ic('clock') : ic('bt')}</span><b>配网</b><small>${d.prov === '成功' ? d.provAt : d.prov === '待配网' ? '等待下发' : esc(d.why.split('，')[0].split('：')[0])}</small></div>
+        <div class="st3 ${chkSt}"><span class="st3-dot">${chkSt === 'ok' ? ic('check') : chkSt === 'bad' ? ic('flag') : ic('site')}</span><b>平台核对</b><small>${d.check === '已核对' ? '已在线' : d.check === '有差异' ? '有差异' : d.prov === '成功' ? '待确认' : '配网后核对'}</small></div>
+      </div>
+      ${d.why && d.prov !== '成功' ? `<div class="tip" style="margin:0 0 12px;background:var(--bad-s)">${ic('alert')}<span><b>${d.prov}：</b>${esc(d.why)}。靠近设备 3 米内，长按配网键 3 秒后重试。</span></div>` : ''}
+      ${d.note && (d.issue || d.check === '有差异') ? `<div class="tip" style="margin:0 0 12px">${ic('flag')}<span><b>${d.issue || '有差异'}：</b>${esc(d.note)}</span></div>` : ''}
+      <div class="act-grid">
+        <button class="act" data-a="reprov" data-id="${d.id}"><span>${ic('refresh')}</span>${d.prov === '成功' ? '重新配网' : '配网'}</button>
+        <button class="act ${d.check === '已核对' ? 'on' : ''}" data-a="mark" data-id="${d.id}" data-v="已核对"><span>${ic('check')}</span>已核对</button>
+        <button class="act ${d.check === '有差异' ? 'on' : ''}" data-a="mark" data-id="${d.id}" data-v="有差异"><span>${ic('flag')}</span>有差异</button>
+        <button class="act" data-a="replace" data-id="${d.id}"><span>${ic('swap')}</span>更换编码</button>
+      </div>
+      <div class="sec" style="margin-top:14px"><h3 style="font-size:15px">现场问题</h3><small>${issueOn ? '已标记' : '可选'}</small></div>
+      <div class="seg-pick">${['待处理', '待复测', '已解决'].map(v => `<button class="chip ${issueOn === v ? 'on' : ''}" data-a="issue" data-id="${d.id}" data-v="${v}">${v}</button>`).join('')}</div>
+      <textarea class="note-in" rows="2" placeholder="故障备注或更换原因（例如：床头无插座，改到床尾）" data-note="${d.id}">${esc(d.issueNote || '')}</textarea>
+      <div class="sec" style="margin-top:8px"><h3 style="font-size:15px">记录</h3><small>${d.log.length} 条</small></div>
+      <div class="timeline">${d.log.slice().reverse().map(l => `<div class="tl"><i class="c-${{ reg: 'reg', ok: 'done', bad: 'bad', warn: 'warn', done: 'net', swap: 'warn' }[l.c] || 'reg'}"></i><span><b>${esc(l.m)}</b></span><time>${l.t}</time></div>`).join('') || '<div class="tl"><i class="c-empty"></i><span><small>暂无记录</small></span><time></time></div>'}</div>`;
+    };
+  }
+  const openDev = id => openSheet(devSheet(id), { mount: b => { const ta = $('[data-note]', b); if (ta) ta.oninput = () => { byId(ta.dataset.note).issueNote = ta.value; }; } });
+
+  /* ======================= 扫码 ======================= */
+  const SC = { open: false };
+
+  const nextEmpty = (t, from = 0) => { for (let i = from; i < t.slots.length; i++) if (!t.slots[i].code) return i; for (let i = 0; i < from; i++) if (!t.slots[i].code) return i; return -1; };
+
+  function openScanner(o = {}) {
+    closeAllSheets();
+    const mode = o.mode || 'register';
+    let table = o.table ? D.tables.find(t => t.id === o.table) : null;
+    if (!table && mode === 'register') table = D.tables.find(t => t.slots.some(s => !s.code)) || D.tables[0];
+    if(!table && mode==='register'){switchTab('sheets');toast('请先新建或导入台账',{tone:'info'});return}
+    Object.assign(SC, { open: true, denied:false, mode, table, ptr: table ? nextEmpty(table, o.from || 0) : -1, phase: 'aim', last: null, torch: false, n: 0, target: o.target || null, cb: o.cb || null, cand: null });
+    if (mode === 'register' && SC.ptr < 0) SC.phase = 'done';
+    prepAim();
+    overlayKind = 'scan';
+    const el = document.createElement('div'); el.className = 'scanner'; el.id = 'scanner';
+    $('#overlay').innerHTML = ''; $('#overlay').appendChild(el);
+    renderScanner(); chrome();
+  }
+  function prepAim(){ SC.kind='single'; SC.aim=''; SC.raw=''; }
+
+  function closeScanner() {
+    stopCamera();
+    const el = $('#scanner'); if (!el) return;
+    el.classList.add('out'); SC.open = false; overlayKind = null;
+    setTimeout(() => { $('#overlay').innerHTML = ''; }, 280);
+    chrome(); refresh();
+  }
+  function scanTargetHtml() {
+    if (SC.mode === 'replace') { const d = SC.target; return `<div class="ss-eyebrow"><span>更换编码 · 扫描新设备</span><span class="pill">${d.floor}</span></div><div class="ss-target"><span class="num">${d.room}</span>${d.bed ? `<span class="bed">${d.bed}床</span>` : ''}<span class="mdl"><b>${ic(MODEL[d.model].icon)}${MODEL[d.model].name}</b><span class="mono">原 ${d.code}</span></span></div>`; }
+    if (SC.mode === 'search') return `<div class="ss-eyebrow"><span>扫码查询</span><span class="pill">全部 ${D.tables.length} 张台账</span></div><div class="ss-target"><span style="font-size:22px;font-weight:700;line-height:1.3">对准设备标签<br><span style="color:rgba(255,255,255,.5);font-size:14px;font-weight:500">识别后直接打开设备护照</span></span></div>`;
+    const t = SC.table, s = t.slots[SC.ptr];
+    return `<div class="ss-eyebrow"><span>下一位置 · 第 ${s.row} 行</span><span class="pill">${s.floor}</span></div>
+      <div class="ss-target swap"><span class="num">${s.room}</span>${s.bed ? `<span class="bed">${s.bed}床</span>` : ''}<span class="mdl"><b>${ic(MODEL[s.model].icon)}${MODEL[s.model].name}</b>还剩 ${t.slots.filter(x => !x.code).length} 个空位</span></div>`;
+  }
+  function routeHtml() {
+    const t = SC.table; if (!t || SC.ptr < 0) return '';
+    const out = [];
+    const prev = SC.last && SC.last.table === t.id ? SC.last : null;
+    if (prev) out.push(`<span class="done">${ic('check')}${loc(prev)}</span>`);
+    let i = SC.ptr, k = 0;
+    while (i >= 0 && k < 7) { const s = t.slots[i]; if (!s.code) { out.push(`<span class="${k === 0 ? 'cur' : ''}">${loc(s)}</span>`); k++; } i++; if (i >= t.slots.length) break; }
+    return `<div class="route">${out.join('')}</div>`;
+  }
+  function renderScanner() {
+    const el = $('#scanner'); if (!el) return;
+    el.classList.toggle('torch', SC.torch);
+    const t = SC.table;
+    const filled = t ? t.slots.filter(s => s.code).length : 0, total = t ? t.slots.length : 1;
+
+    let sheet = '';
+    if (SC.phase === 'done') {
+      sheet = `<div class="celebrate"><div class="big-ok">${ic('check')}</div><h3 style="margin:0 0 4px;font-size:20px">${esc(t.name.replace('.xlsx', ''))} 已全部登记</h3><p style="margin:0 0 16px;color:rgba(255,255,255,.55);font-size:13px">${total} 行全部填好，已自动保存到手机</p></div>
+        <div class="btn-row"><button class="btn" style="background:rgba(255,255,255,.1);color:#fff" data-a="scanTables">${ic('sheet')}换一张表</button><button class="btn lime" data-a="scanToProv">${ic('bt')}去配网</button></div>`;
+    } else if (SC.phase === 'tables') {
+      sheet = `<div class="ss-choice"><h4>扫到哪张表？</h4><p>扫码会按表格顺序填入下一个空位</p>${D.tables.map(x => { const e = x.slots.filter(s => !s.code).length; return `<button class="choice" data-a="scanPickTable" data-table="${x.id}"><span class="n">${floorName(x.floor)}</span><span style="flex:1"><b style="font-family:inherit;font-weight:600">${esc(x.name)}</b><small>${e ? `空位 ${e} · 下一个 ${loc(x.slots[nextEmpty(x)])}` : '已全部登记'}</small></span></button>`; }).join('')}</div>`;
+    } else if (SC.phase === 'multi') {
+      sheet=`<div class="ss-choice"><h4>识别到 ${SC.choices.length} 个编码</h4>${SC.choices.map((c,i)=>`<button class="choice" data-a="scanChoose" data-index="${i}"><span class="n">${i+1}</span><b>${esc(c)}</b></button>`).join("")}
+
+        <button class="btn block" style="background:rgba(255,255,255,.08);color:#fff;margin-top:4px" data-a="scanReset">都不是，重新扫</button></div>`;
+    } else if (SC.phase === 'dup') {
+      const o = SC.dupOf;
+      sheet = `<div class="ss-choice"><h4 style="display:flex;align-items:center;gap:8px"><span class="pill" style="background:var(--warn);color:#3A2600;height:24px">${ic('alert')}重复</span>这个编码已经登记过</h4><p><span class="mono" style="color:#fff">${o.code}</span> 在 <b style="color:#fff">${o.floor} ${loc(o)}</b>（${esc(tableOf(o).name)} 第 ${o.row} 行）</p>
+        <button class="choice" data-a="scanReset"><span class="n">${ic('skip')}</span><span style="flex:1"><b style="font-family:inherit;font-weight:600">跳过，扫下一个标签</b><small>多半是扫到了旁边的设备</small></span></button>
+        <button class="choice warn" data-a="scanMove"><span class="n">${ic('swap')}</span><span style="flex:1"><b style="font-family:inherit;font-weight:600">改登记到 ${loc(t.slots[SC.ptr])}</b><small>原位置会清空，并记为"位置冲突"待复核</small></span></button></div>`;
+    } else if (SC.phase === 'manual') {
+      sheet = `${scanTargetHtml()}<div class="manual"><input id="manualIn" placeholder="输入完整编码，如 X1_S01B06N893" autocomplete="off" spellcheck="false"><button class="btn lime" data-a="manualOk">填入</button></div>
+        <div class="ss-tools"><button data-a="scanCancelManual">${ic('scan')}回到扫码</button><button data-a="scanGallery">${ic('image')}相册</button><button data-a="scanSkip" ${SC.mode !== 'register' ? 'disabled' : ''}>${ic('skip')}跳过此位</button><button data-a="scanUndo" ${SC.last ? '' : 'disabled'}>${ic('undo')}撤销</button></div>`;
+    } else if (SC.phase === 'confirm') {
+      sheet = `${scanTargetHtml()}<div class="manual" style="align-items:center"><div style="flex:1;background:rgba(255,255,255,.09);height:48px;border-radius:14px;display:flex;align-items:center;padding:0 14px" class="mono">${SC.cand}</div><button class="btn lime" data-a="scanConfirm">确认填入</button></div>
+        <div class="ss-tools"><button data-a="scanReset">${ic('refresh')}重扫</button><button data-a="scanGallery">${ic('image')}相册</button><button data-a="scanManual">${ic('keyboard')}手动输入</button><button data-a="scanSkip">${ic('skip')}跳过此位</button></div>`;
+    } else {
+      const last = SC.last;
+      sheet = `${last ? `<div class="ss-last"><span class="ok">${ic('check')}</span><div>已填入 ${loc(last)} · <b>${last.code}</b></div><button data-a="scanUndo">${ic('undo')}撤销</button></div>` : ''}
+        ${scanTargetHtml()}${routeHtml()}
+        <div class="ss-tools"><button data-a="scanGallery">${ic('image')}相册</button><button data-a="scanManual">${ic('keyboard')}手动输入</button><button data-a="scanSkip" ${SC.mode !== 'register' ? 'disabled' : ''}>${ic('skip')}跳过此位</button><button data-a="scanTables" ${SC.mode !== 'register' ? 'disabled' : ''}>${ic('sheet')}换表</button></div>`;
+    }
+
+    el.innerHTML = `
+      <div class="cam ${SC.phase !== 'aim' ? 'still' : ''}">
+        <video autoplay muted playsinline></video>
+        ${SC.phase === 'aim' || SC.phase === 'manual' ? `<button class="vf" data-a="scanHit" aria-label="识别当前画面" style="top:300px;margin-top:-125px"><i></i><i></i><i></i><i></i><span class="laser"></span></button><div class="vf-hint" style="top:440px">对准设备标签 · 点击取景框识别</div>` : ''}
+
+      </div>
+      <div class="scan-top">
+        <button class="glass-btn" data-a="scanClose" aria-label="关闭扫码">${ic('close')}</button>
+        <button class="scan-title" data-a="${SC.mode === 'register' ? 'scanTables' : 'noop'}">${ic(SC.mode === 'register' ? 'sheet' : SC.mode === 'replace' ? 'swap' : 'search')}<b>${SC.mode === 'register' ? esc(t.name) : SC.mode === 'replace' ? '更换编码' : '扫码查询'}</b>${SC.mode === 'register' ? ic('down') : ''}</button>
+        <button class="glass-btn ${SC.torch ? 'on' : ''}" data-a="torch" aria-label="手电筒">${ic('flash')}</button>
+      </div>
+      ${SC.mode === 'register' ? `<div class="scan-prog"><i style="width:${filled / total * 100}%"></i></div><div class="scan-prog-cap"><span>已登记 <b>${filled}</b> / ${total}</span><span>${S.set.continuous ? '连续扫码 · 自动填入' : '每次确认后填入'}</span></div>` : ''}
+      <div class="scan-sheet">${sheet}</div>`;
+    if (SC.phase === 'manual') setTimeout(() => { const i = $('#manualIn'); i && i.focus(); }, 60);
+    if(SC.phase==="aim") startCamera();else stopCamera();
+  }
+
+  async function register(code, moved) {
+    const t = SC.table, s = t.slots[SC.ptr];
+    const norm=code.trim().toUpperCase();
+    if (!moved) { const exist = slots().find(d => d.code && d.code.toUpperCase() === norm && d !== s); if (exist) { SC.dupOf = exist; SC.aim = norm; SC.phase = 'dup'; beep(false); renderScanner(); return; } }
+    if(!validCode(norm))return;
+    await request("register",{id:s.id,old:"",code:norm,raw:SC.raw,move:moved?SC.dupOf.id:""});
+    if(moved)SC.dupOf.code="";
+    s.code=norm;s.prov="待配网";s.check="待核对";s.regAt=now();
+    s.log.push({ t: now(), c: 'reg', m: '扫码登记到 ' + loc(s) });
+    t.edited = '刚刚';
+    if(!SC.open||SC.table!==t||t.slots[SC.ptr]!==s){refresh();return;} SC.last = s; beep(); buzz();
+
+    SC.ptr = nextEmpty(t, SC.ptr + 1);
+    if (SC.ptr < 0) { SC.phase = 'done'; renderScanner(); speak('本表已全部登记'); renderTabbar(); return; }
+    const n = t.slots[SC.ptr];
+    speak(`下一位置 ${n.room}${n.bed ? ' ' + n.bed + '床' : ''}`);
+    SC.phase = 'aim'; prepAim(); renderScanner(); renderTabbar();
+  }
+
+  /* ======================= 视图：台账 ======================= */
+  VIEW.sheets = () => {
+    const all = slots(); const filled = all.filter(d => d.code).length;
+    return `
+    <div class="topbar"><div style="flex:1"><div class="h-title">台账</div></div>
+      <button class="icon-btn" data-a="importX" aria-label="导入 Excel">${ic('upload')}</button>
+      <button class="icon-btn" data-a="newTable" aria-label="新建表格">${ic('plus')}</button></div>
+    <p class="h-sub" style="margin-top:-10px">${D.tables.length} 张表格 · 已填 ${filled} / ${all.length} 行 · 全部保存在本机</p>
+    ${D.tables.map(t => { const e = t.slots.filter(s => !s.code).length, f = t.slots.length - e, nx = nextEmpty(t); return `
+      <div class="tcard" data-a="table" data-table="${t.id}" role="button" tabindex="0">
+        <div class="tc-head"><span class="tc-ic">${ic('file')}</span><span style="min-width:0"><b>${esc(t.name)}</b><small>${esc(t.sheet)} · ${t.floor} · ${t.slots.length} 行</small></span><span class="tc-pct">${Math.round(f / t.slots.length * 100)}<small>%</small></span></div>
+        <div class="tc-bar">${t.slots.map((s, i) => `<i class="${s.code ? 'f' : i === nx ? 'nx' : ''}"></i>`).join('')}</div>
+        <div class="tc-foot"><span>${e ? `空位 ${e} · 下一个 <b style="color:var(--ink)">${loc(t.slots[nx])}</b>` : `已全部登记 · ${t.edited}编辑`}</span>
+          ${e ? `<button class="btn lime" data-a="scan" data-table="${t.id}">${ic('scan')}继续扫码</button>` : `<button class="btn" data-a="exportT" data-table="${t.id}">${ic('share')}导出</button>`}</div>
+      </div>`; }).join('')}
+    <div class="sec"><h3>项目资料</h3><small>换手机或交接时用</small></div>
+    <div class="list">
+      <button class="row" data-a="pkgExport"><span class="row-ic">${ic('archive')}</span><span class="row-main"><b>导出项目包</b><small>台账、配网与核对记录 · 不含 WiFi 密码</small></span><span class="row-end">${ic('right')}</span></button>
+      <button class="row" data-a="pkgImport"><span class="row-ic">${ic('download')}</span><span class="row-main"><b>导入项目包为独立副本</b><small>不会覆盖当前机构的数据</small></span><span class="row-end">${ic('right')}</span></button>
+      <button class="row" data-a="importX" data-dl="1"><span class="row-ic">${ic('file')}</span><span class="row-main"><b>读取下载目录的导出表</b><small>别人发来的表，比对后另存为新表</small></span><span class="row-end">${ic('right')}</span></button>
+    </div>`;
+  };
+
+  PAGES.table = {
+    render: ({ id }) => {
+      const t = D.tables.find(x => x.id === id); const f = S.tableFilter[id] || 'all';
+      const e = t.slots.filter(s => !s.code).length; const nx = nextEmpty(t);
+      const codes = t.slots.filter(s => s.code).map(s => s.code); const dup = codes.length - new Set(codes).size;
+      const groups = new Map();
+      t.slots.forEach((s, i) => { if (f === 'empty' && s.code) return; if (f === 'filled' && !s.code) return; if (!groups.has(s.room)) groups.set(s.room, []); groups.get(s.room).push([s, i]); });
+      return `${navbar(esc(t.name.replace('.xlsx', '')), `<button class="icon-btn ghost" data-a="exportT" data-table="${t.id}" aria-label="导出">${ic('share')}</button>`)}
+      <div class="diff-grid"><div><small><i class="c-done"></i>已登记</small><b>${t.slots.length - e}</b></div><div><small><i class="c-empty"></i>空位</small><b>${e}</b></div><div><small><i class="c-bad"></i>重复</small><b>${dup}</b></div></div>
+      <div class="chips" style="margin-bottom:10px">${[['all', '全部', t.slots.length], ['empty', '空位', e], ['filled', '已登记', t.slots.length - e]].map(([k, n, c]) => `<button class="chip ${f === k ? 'on' : ''}" data-a="tfilter" data-table="${id}" data-f="${k}">${n} <b>${c}</b></button>`).join('')}</div>
+      <div class="list">${[...groups.entries()].map(([room, rows]) => `
+        <div class="room-group"><span>${room} 房</span><span>${rows.filter(([s]) => s.code).length}/${rows.length}</span></div>
+        ${rows.map(([s, i]) => `<button class="trow ${i === nx ? 'next' : ''}" data-a="${s.code ? 'dev' : 'scanAt'}" data-id="${s.id}">
+          <span class="rn">${s.row}</span><span class="loc">${bedLabel(s)}<small>${MODEL[s.model].short}</small></span>
+          <span class="cd ${s.code ? '' : 'empty'}">${s.code || (i === nx ? '下一个' : '空位')}</span>
+          <span class="row-end">${s.code ? `<span class="pill p-${stage(s)}">${stage(s) === 'bad' ? badKind(s) : STAGE[stage(s)]}</span>` : ic('scan')}</span></button>`).join('')}`).join('') || '<div class="empty-state"><b>没有符合的行</b></div>'}</div>
+      <div class="dock"><button class="btn line" data-a="exportT" data-table="${t.id}">${ic('share')}导出</button><button class="btn primary" data-a="scan" data-table="${t.id}" ${e ? '' : 'disabled'}>${ic('scan')}${e ? '从下一个空位扫码' : '已全部登记'}</button></div>`;
+    }
+  };
+
+  function exportSheet(id) {
+    S.exportID=id;
+    const t = D.tables.find(x => x.id === id);
+    const fname=esc(t.name);
+    openSheet(() => `${sheetHead('导出表格', `${esc(t.name)} · ${t.slots.filter(s => s.code).length} 个编码 · 保留原表格式`)}
+      <div class="list">
+        <button class="row" data-a="doExport" data-how="share" data-name="${fname}"><span class="row-ic" style="background:#E3F5EC;color:#128A5C">${ic('share')}</span><span class="row-main"><b>分享</b><small>微信、邮件、文件管理器</small></span><span class="row-end">${ic('right')}</span></button>
+        <button class="row" data-a="doExport" data-how="dl" data-name="${fname}"><span class="row-ic" style="background:var(--reg-s);color:#3567D9">${ic('download')}</span><span class="row-main"><b>保存到"下载"</b><small>写入后重新读取校验</small></span><span class="row-end">${ic('right')}</span></button>
+        <button class="row" data-a="doExport" data-how="pick" data-name="${fname}"><span class="row-ic">${ic('file')}</span><span class="row-main"><b>选择保存位置…</b><small>系统文件选择器</small></span><span class="row-end">${ic('right')}</span></button>
+      </div>
+      <p style="font-size:12px;color:var(--ink-3);margin:12px 4px 0;line-height:1.6">文件名：<span class="mono">${fname}</span></p>`, { static: true });
+  }
+
+  /* ---------- 新建表格 ---------- */
+  const NT = { name: '6楼设备台账', floor: '6楼', prefix: '6', start: 1, pad: 2, count: 20, skip4: true, beds: true, bedN: 2, suffix: '床', bedSkip4: true, l4p: true };
+  function genRooms() {
+    const out = []; let n = NT.start; let guard = 0;
+    while (out.filter(x => !x.skip).length < NT.count && guard++ < 400) { const s = NT.prefix + String(n).padStart(NT.pad, '0'); const skip = NT.skip4 && String(n).includes('4'); out.push({ s, skip }); n++; }
+    return out;
+  }
+  function genBeds() { const b = []; let n = 1; while (b.length < NT.bedN && n < 40) { if (!(NT.bedSkip4 && String(n).includes('4'))) b.push(String(n)); n++; } return b; }
+  PAGES.newTable = {
+    render: () => {
+      const rooms = genRooms(); const real = rooms.filter(r => !r.skip); const beds = NT.beds ? genBeds() : [];
+      const rows = real.length * ((NT.beds ? beds.length : 1) + (NT.l4p ? 1 : 0));
+      const stepper = (k, min, max) => `<span class="stepper"><button data-a="nt" data-k="${k}" data-d="-1" data-min="${min}" data-max="${max}" aria-label="减少">${ic('minus')}</button><span>${NT[k]}</span><button data-a="nt" data-k="${k}" data-d="1" data-min="${min}" data-max="${max}" aria-label="增加">${ic('plus')}</button></span>`;
+      const sw = k => `<button class="switch ${NT[k] ? 'on' : ''}" data-a="ntSw" data-k="${k}" aria-label="切换"></button>`;
+      return `${navbar('新建表格')}
+      <div class="form">
+        <div class="f-row"><label>表名</label><input type="text" data-nt="name" value="${esc(NT.name)}" style="width:170px"></div>
+        <div class="f-row"><label>楼层</label><input type="text" data-nt="floor" value="${esc(NT.floor)}"></div>
+      </div>
+      <div class="set-label">房号规则</div>
+      <div class="form">
+        <div class="f-row"><label>前缀<small>例如楼栋号、楼层号</small></label><input type="text" data-nt="prefix" value="${esc(NT.prefix)}"></div>
+        <div class="f-row"><label>起始号</label>${stepper('start', 0, 99)}</div>
+        <div class="f-row"><label>补零位数<small>2 位 → ${esc(NT.prefix)}01</small></label>${stepper('pad', 1, 3)}</div>
+        <div class="f-row"><label>房间数</label>${stepper('count', 1, 60)}</div>
+        <div class="f-row"><label>跳过含 4 的房号<small>如 ${esc(NT.prefix)}04、${esc(NT.prefix)}14</small></label>${sw('skip4')}</div>
+      </div>
+      <div class="set-label">床位</div>
+      <div class="form">
+        <div class="f-row"><label>按床位登记<small>每张床一台生命体征 X1</small></label>${sw('beds')}</div>
+        ${NT.beds ? `<div class="f-row"><label>每间床数</label>${stepper('bedN', 1, 6)}</div>
+        <div class="f-row"><label>跳过含 4 的床号</label>${sw('bedSkip4')}</div>` : ''}
+        <div class="f-row"><label>每间加一台跌倒 L4P<small>装在卫生间门口</small></label>${sw('l4p')}</div>
+      </div>
+      <div class="sec"><h3>预览</h3><small>划线的会被跳过</small></div>
+      <div class="card">
+        <div class="preview-grid">${rooms.slice(0, 48).map((r, i) => `<span class="${r.skip ? 'skip' : ''}" style="animation-delay:${i * 12}ms">${esc(r.s)}</span>`).join('')}</div>
+        ${NT.beds ? `<p style="font-size:12.5px;color:var(--ink-3);margin:12px 2px 0">每间：${beds.map(b => b + esc(NT.suffix)).join('、')}${NT.l4p ? '，外加跌倒 L4P 一台' : ''}</p>` : ''}
+        <div class="preview-sum"><div><small>房间</small><b>${real.length}</b></div><div><small>表格行数</small><b>${rows}</b></div><div><small>跳过</small><b>${rooms.length - real.length}</b></div></div>
+      </div>
+      <div class="dock"><button class="btn primary" data-a="ntCreate">${ic('plus')}生成 ${rows} 行的新表</button></div>`;
+    },
+    mount: el => { $$('[data-nt]', el).forEach(i => { i.onchange = () => { NT[i.dataset.nt] = i.value; if (i.dataset.nt === 'prefix') refresh(); }; }); }
+  };
+
+  /* ---------- 导入 Excel ---------- */
+  const IMP = { step: 0, roles: ['楼栋', '楼层', '房间', '床位', '编码', '型号'], file: '' };
+  const ROLE_OPTS = ['楼栋', '楼层', '房间', '床位', '编码', '型号', '不导入'];
+  let IMP_ROWS=[];
+  PAGES.importX = {
+    render: () => {
+      if (IMP.step === 0) return `${navbar('导入 Excel')}
+        <button class="dropzone" data-a="impPick"><span class="dz-ic">${ic('file')}</span><b>选择 Excel 文件</b><small>.xlsx · 最大 32 MB · 自动识别表头和列</small></button>
+        <div class="list">
+          <button class="row" data-a="impPick" data-mode="saved"><span class="row-ic">${ic("download")}</span><span class="row-main"><b>打开已保存的文件</b><small>从系统文件选择器读取</small></span></button>
+
+        </div>
+        <div class="tip">${ic('spark')}<span>导入不会覆盖现有表格：先和本项目比对，<b>确认后另存为新表</b>。</span></div>`;
+      const hdr = ['楼栋', '楼层', '房间号', '床位', '设备编码', '型号'];
+      const rows = IMP_ROWS;
+      const ci=IMP.roles.indexOf("编码");const codes = rows.map(r => r[ci]).filter(Boolean); const dupN = codes.length - new Set(codes).size; const emptyN = rows.filter(r => !r[ci]).length;
+      const exist = new Set(slots().map(d => d.code)); const added = new Set(codes.filter(c => !exist.has(c))).size;
+      return `${navbar('核对导入')}
+        <div class="card" style="display:flex;align-items:center;gap:12px;padding:14px;margin-bottom:12px"><span class="tc-ic">${ic('file')}</span><span style="flex:1;min-width:0"><b style="display:block;font-size:15px">${esc(IMP.name)}</b><small style="color:var(--ink-3);font-size:12px">${esc(IMP.sheet)} · 表头第 ${IMP.header} 行 · ${rows.length} 行数据</small></span><button class="btn sm" data-a="impBack">换文件</button></div>
+        <div class="sec" style="margin-top:6px"><h3 style="font-size:15px">列对应</h3><small>点列头标签可修改</small></div>
+        <div class="xls"><div class="xls-scroll"><table>
+          <tr><th class="rn"></th>${IMP.roles.map((r, i) => `<th><span class="role ${r === '不导入' ? 'none' : ''}" data-a="impRole" data-i="${i}">${r}${ic('down')}</span></th>`).join('')}</tr>
+          <tr class="hdr"><td class="rn">1</td>${hdr.map(h => `<td>${h}</td>`).join('')}</tr>
+          ${rows.slice(0, 7).map((r, i) => `<tr><td class="rn">${i + 2}</td>${r.map((v, j) => `<td class="${j === 4 ? 'mono' : ''}" style="${IMP.roles[j] === '不导入' ? 'opacity:.35' : ''}">${v ? esc(v) : `<span style="color:var(--bad)">空</span>`}</td>`).join('')}</tr>`).join('')}
+          <tr><td class="rn">…</td><td colspan="6" style="color:var(--ink-3)">还有 ${Math.max(0,rows.length - 7)} 行</td></tr>
+        </table></div></div>
+        <div class="sec" style="margin-top:6px"><h3 style="font-size:15px">和本项目比对</h3><small>${esc(D.name)}</small></div>
+        <div class="diff-grid">
+          <div><small><i class="c-done"></i>新增编码</small><b>${added}</b></div>
+          <div><small><i class="c-warn"></i>表内重复</small><b>${dupN}</b></div>
+          <div><small><i class="c-empty"></i>空缺编码</small><b>${emptyN}</b></div>
+        </div>
+        <div class="list">
+          <div class="row"><span class="row-ic" style="background:var(--warn-s);color:#B26F00">${ic('alert')}</span><span class="row-main"><b>表内重复 ${dupN} 条</b><small>请核对重复编码</small></span><span class="row-end"></span></div>
+          <div class="row"><span class="row-ic">${ic('clock')}</span><span class="row-main"><b>${emptyN} 行编码为空</b><small>导入后作为空位，可以直接扫码补齐</small></span><span class="row-end"></span></div>
+          <div class="row"><span class="row-ic" style="background:var(--done-s);color:var(--done)">${ic('check')}</span><span class="row-main"><b>与现有表格重复 ${new Set(codes.filter(c=>exist.has(c))).size} 个编码</b><small>原表格不会被修改</small></span><span class="row-end"></span></div>
+        </div>
+        <div class="dock"><button class="btn line" data-a="back">仅比对</button><button class="btn primary" data-a="impSave">${ic('check')}另存为新表</button></div>`;
+    }
+  };
+
+  /* ======================= 视图：配网 ======================= */
+  const PSTEPS = [['range', '选择范围'], ['scan', '扫描'], ['run', '下发'], ['result', '结果']];
+  const pstep = () => { const i = PSTEPS.findIndex(s => s[0] === P.step); return `<div class="pstep">${PSTEPS.map(([k, n], j) => `<div class="${j < i ? 'done' : j === i ? 'on' : ''}"><i></i><span>${j + 1} ${n}</span></div>`).join('')}</div>`; };
+  const provable = d => d.code && d.supported && !d.issue && (d.prov === '待配网' || (P.incl && (d.prov === '失败' || d.prov === '待复查')));
+  function targets() {
+    return slots().filter(d => P.floors.has(d.floor) && provable(d) && P.types.has(d.model) && (!P.rooms || P.rooms.has(d.floor + '|' + d.room)));
+  }
+  function resetRooms() { P.rooms = new Set(slots().filter(d => P.floors.has(d.floor) && provable(d)).map(d => d.floor + '|' + d.room)); }
+  function ringSvg(p, size = 104, bad = 0) {
+    const r = size === 104 ? 44 : 12, C = 2 * Math.PI * r, sw = size === 104 ? 10 : 4;
+    return `<svg viewBox="0 0 ${r * 2 + sw * 2} ${r * 2 + sw * 2}"><circle class="bgc" cx="${r + sw}" cy="${r + sw}" r="${r}" style="stroke-width:${sw}${size !== 104 ? ';stroke:var(--line-2)' : ''}"/><circle class="fgc" cx="${r + sw}" cy="${r + sw}" r="${r}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}" style="stroke-width:${sw}${size !== 104 ? ';stroke:var(--done)' : ''}"/>${bad ? `<circle class="bdc" cx="${r + sw}" cy="${r + sw}" r="${r}" stroke-dasharray="${C * bad} ${C}" stroke-dashoffset="${-C * (p - bad)}" style="stroke-width:${sw}"/>` : ''}</svg>`;
+  }
+  VIEW.prov = () => {
+    const head = `<div class="topbar"><div style="flex:1"><div class="h-title">批量配网</div></div><button class="icon-btn" data-a="history" aria-label="历史记录">${ic('clock')}</button></div>
+      <p class="h-sub" style="margin-top:-10px">希卡立 X1 / L4P · ESP-Blufi 蓝牙 · 并发 ${S.set.conc} 路</p>
+      <div class="wifi-card"><span class="wf-ic">${ic('wifi')}</span><span><b>${esc(S.wifi)}<span class="pill">2.4G</span></b><small>${ic('lock')}密码只存本机 · 不进项目包</small></span><button class="btn sm" data-a="wifi" ${P.running ? 'disabled' : ''}>更换</button></div>
+      ${pstep()}`;
+    if (P.step === 'range') {
+      if (!P.rooms) resetRooms();
+      const tg = targets();
+      const fl = floors();
+      const idleLabel=l=>l.every(d=>d.prov==='成功'&&d.code)?'已完成':l.some(d=>!d.code)?'待登记':l.some(d=>d.prov==='待复查'||d.prov==='失败'||d.issue)?'待处理':'未选中';
+      const roomList = [];
+      fl.filter(f => P.floors.has(f)).forEach(f => roomsOf(f).forEach((l, r) => { const n = l.filter(provable).filter(d => P.types.has(d.model)).length; roomList.push({ f, r, n,idle:idleLabel(l) }); }));
+      return `${head}
+      <div class="sec" style="margin-top:4px"><h3>楼层</h3><small>可多选</small></div>
+      <div class="floor-pick">${fl.map(f => { const n = slots().filter(d => d.floor === f && provable(d)).length; return `<button class="fp ${P.floors.has(f) ? 'on' : ''} ${n ? '' : 'zero'}" data-a="pFloor" data-floor="${f}"><span class="tick">${ic('check')}</span><b>${floorName(f)}</b><small>${n ? `${n} 台待配` : idleLabel(slots().filter(d=>d.floor===f))}</small></button>`; }).join('')}</div>
+      ${roomList.length ? `<div class="sec"><h3>房间</h3><button class="link" data-a="pRoomsAll">${P.rooms && roomList.filter(x => x.n).every(x => P.rooms.has(x.f + '|' + x.r)) ? '清空' : '全选'}</button></div>
+      <div class="card" style="padding:12px"><div class="room-pick">${roomList.map(x => `<button class="rp ${P.rooms.has(x.f + '|' + x.r) && x.n ? 'on' : ''} ${x.n ? '' : 'zero'}" data-a="pRoom" data-k="${x.f}|${x.r}">${x.r}<small>${x.n ? x.n + ' 台' : x.idle}</small></button>`).join('')}</div></div>` : `<div class="empty-state" style="padding:30px"><b>先选一个楼层</b></div>`}
+      <div class="sec"><h3>设备类型</h3></div>
+      <div class="chips">${['X1', 'L4P'].map(m => `<button class="chip ${P.types.has(m) ? 'on' : ''}" data-a="pType" data-m="${m}">${ic(MODEL[m].icon)}${MODEL[m].name}</button>`).join('')}<button class="chip ${P.incl ? 'on' : ''}" data-a="pIncl">${ic('refresh')}含失败 / 待复查</button></div>
+      <div class="dock" style="align-items:center"><div class="sum-bar" style="padding-left:8px;flex:1"><span class="num">${tg.length}</span><span><small>台已选</small><small>约 ${Math.max(1, Math.round(tg.length * 6 / S.set.conc / 60))} 分钟</small></span></div><button class="btn lime" style="flex:1.4" data-a="pScan" ${tg.length ? '' : 'disabled'}>${ic('bt')}扫描附近设备</button></div>`;
+    }
+    if (P.step === 'scan') {
+      const tg = P.tg || [];
+      return `${head}
+      <section class="radar-wrap">
+        <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:16px">${P.scanning ? '正在扫描附近设备' : '扫描完成'}</b><span class="pill" style="background:rgba(255,255,255,.1);color:rgba(255,255,255,.8)" id="scanCd">${P.scanning ? '扫描中' : '已停止'}</span></div>
+        <div class="radar ${P.scanning ? '' : 'stopped'}" id="radar">${[1, .72, .44].map(s => `<span class="ring" style="inset:${(1 - s) * 50}%"></span>`).join('')}<span class="sweep"></span>
+          ${P.found.map(d => blipHtml(d)).join('')}
+          <span class="me">${ic('bt')}</span></div>
+        <div class="radar-stats"><div><small>已发现</small><b id="rsFound">${P.found.length}</b><b><span> / ${tg.length}</span></b></div><div><small>生命体征 X1</small><b id="rsX1">${P.found.filter(d => d.model === 'X1').length}</b></div><div><small>跌倒 L4P</small><b id="rsL4">${P.found.filter(d => d.model === 'L4P').length}</b></div></div>
+      </section>
+      <div id="missBox">${!P.scanning && P.missing.length ? missHtml() : ''}</div>
+      <div class="dock"><button class="btn line" data-a="pBack">${ic('back')}改范围</button><button class="btn lime" style="flex:1.5" data-a="pRun" id="pRunBtn" ${P.scanning || !P.found.length ? 'disabled' : ''}>${ic('play')}开始下发 ${P.found.length} 台</button></div>`;
+    }
+    if (P.step === 'run') {
+      const ok = P.done.filter(x => x.ok).length, bad = P.done.length - ok;
+      return `${head}
+      <section class="run-hero">
+        <div class="ring" id="runRing">${ringSvg(P.done.length / P.total, 104, bad / P.total)}<div class="ring-txt"><b id="runN">${P.done.length}</b><small>/ ${P.total}</small></div></div>
+        <div class="run-meta"><h4>${P.paused ? '已暂停' : '正在配网'} · ${esc(P.label)}</h4><p id="runSub">成功 ${ok} · 失败 ${bad} · 排队 ${P.queue.length}<br>保持屏幕常亮，可以切到别的页面</p>
+          <div class="btn-row"><button class="btn" data-a="pPause">${ic(P.paused?"play":"pause")}${P.paused?"继续":"暂停"}</button><button class="btn" data-a="pStop">${ic('stop')}停止</button></div></div>
+      </section>
+      <div class="lanes">${P.lanes.map((l, i) => `<div class="lane" id="lane-${i}">${laneInner(l, i)}</div>`).join('')}</div>
+      <div class="sec"><h3>刚完成</h3><small id="streamN">${P.done.length} 台</small></div>
+      <div class="list stream" id="stream">${P.done.slice(0, 8).map(streamRow).join('') || `<div class="row"><span class="row-ic">${ic('clock')}</span><span class="row-main"><b>等待第一台完成…</b></span><span></span></div>`}</div>`;
+    }
+    // result
+    const ok = P.done.filter(x => x.ok), bad = P.done.filter(x => !x.ok);
+    const list = P.rf === 'ok' ? ok : P.rf === 'bad' ? bad : P.missing.map(d => ({ dev: d, ok: false, why: '蓝牙没扫到（多半没通电或不在配网模式）', miss: true }));
+    return `${head}
+      <div class="res-hero">
+        <button class="${P.rf === 'ok' ? 'on' : ''}" data-a="pRf" data-f="ok"><small><i class="c-done"></i>成功</small><b>${ok.length}</b></button>
+        <button class="${P.rf === 'bad' ? 'on' : ''}" data-a="pRf" data-f="bad"><small><i class="c-bad"></i>失败</small><b>${bad.length}</b></button>
+        <button class="${P.rf === 'miss' ? 'on' : ''}" data-a="pRf" data-f="miss"><small><i class="c-warn"></i>未扫到</small><b>${P.missing.length}</b></button>
+      </div>
+      <div class="btn-row" style="margin-bottom:12px"><button class="btn" data-a="pCopy">${ic('copy')}复制结果</button><button class="btn ${bad.length ? 'primary' : ''}" data-a="pRetry" ${bad.length ? '' : 'disabled'}>${ic('refresh')}重试失败 ${bad.length} 台</button></div>
+      <div class="list">${list.slice(0, 40).map(streamRow).join('') || `<div class="empty-state" style="padding:30px"><div class="es-ic">${ic('check')}</div><b>${P.rf === 'ok' ? '没有成功的设备' : '一台都没有'}</b></div>`}</div>
+      ${P.rf === 'miss' && P.missing.length ? `<div class="tip">${ic('alert')}<span>靠近设备 3 米内，<b>长按配网键 3 秒</b>让它重新进入配网模式，再扫描一次。</span></div>` : ''}
+      <div class="dock"><button class="btn line" data-a="pNew">${ic('plus')}新一轮</button><button class="btn primary" style="flex:1.4" data-a="inboxCheck">${ic('check')}去平台核对 ${ok.length} 台</button></div>`;
+  };
+  const blipHtml = d => { const a = d._a ?? (d._a = rnd() * Math.PI * 2), r = d._r ?? (d._r = 26 + rnd() * 92); return `<span class="blip ${d.model === 'L4P' ? 'l4p' : ''}" style="left:${125 + Math.cos(a) * r}px;top:${125 + Math.sin(a) * r}px"></span>`; };
+  const missHtml = () => `<div class="sec"><h3>没扫到 ${P.missing.length} 台</h3><small>不会下发</small></div><div class="list">${P.missing.map(d => devRow(d, `${d.floor} ${loc(d)}`)).join('')}</div><div class="tip">${ic('alert')}<span>多半是<b>没通电</b>或<b>不在配网模式</b>。靠近 3 米内长按配网键 3 秒，再点"改范围"重新扫描。</span></div>`;
+  const STG = ['连接', '安全协商', '下发 WiFi', '等待联网', '断开'];
+  function laneInner(l, i) {
+    if (!l) return `<div class="lane-head"><span class="lane-no">${i + 1}</span><b style="color:var(--ink-3)">${P.queue.length ? '准备中…' : '空闲'}</b></div><div class="lane-track">${STG.map(() => '<i></i>').join('')}</div>`;
+    const d = l.dev;
+    return `<div class="lane-head"><span class="lane-no" style="background:var(--ink);color:var(--bg)">${i + 1}</span><span><b>${d.floor} ${loc(d)}</b><br><small>${d.code}</small></span><span class="lane-stage">${l.retry ? '<span class="pill p-warn" style="margin-right:6px">重试</span>' : ''}${l.message||STG[l.stage]}</span></div>
+      <div class="lane-track">${STG.map((_, j) => `<i class="${j < l.stage ? 'done' : j === l.stage ? 'cur' : ''}" ${j === l.stage ? `style="--d:${l.dur}ms"` : ''}></i>`).join('')}</div>
+      <div class="lane-labels">${STG.map((s, j) => `<span class="${j === l.stage ? 'on' : ''}">${s}</span>`).join('')}</div>`;
+  }
+  const streamRow = x => { const d = x.dev; const st = x.ok ? 'done' : x.miss ? 'warn' : 'bad'; return `<button class="row" data-a="${d.id?"dev":"noop"}" data-id="${d.id}"><span class="model-ic c-${st} ${d.model === 'L4P' ? 'l4p' : ''}">${ic(x.ok ? 'check' : x.miss ? 'bt' : 'x')}</span><span class="row-main"><b>${d.floor} ${loc(d)}</b><small>${x.ok ? `<span class="mono">${d.code}</span> · ${x.t || ''}` : esc(x.why)}</small></span><span class="row-end"><span class="pill p-${st}">${x.ok ? '成功' : x.miss ? '未扫到' : '失败'}</span></span></button>`; };
+
+  function runPill() {
+    const el = $('#runpill');
+    const show = P.running && (S.tab !== 'prov' || pages.length > 0) && overlayKind !== 'scan';
+    el.hidden = !show;
+    if (!show) return;
+    el.innerHTML = `<span class="rp-ring">${ringSvg(P.done.length / P.total, 30)}</span><span>${P.paused ? '已暂停' : '正在配网'} ${P.done.length} / ${P.total}</span><small>${esc(P.label)}</small>`;
+  }
+  $('#runpill').addEventListener('click', () => switchTab('prov'));
+
+  /* ======================= 视图：待办 ======================= */
+  VIEW.inbox = () => {
+    const all = slots().filter(d => d.code);
+    const fail = all.filter(d => d.prov === '失败'), warn = all.filter(d => d.prov === '待复查'), conf = all.filter(d => d.issue === '位置冲突'), diff = all.filter(d => d.check === '有差异');
+    const fixN = new Set([...fail, ...warn, ...conf, ...diff]).size;
+    const net = all.filter(d => stage(d) === 'net');
+    const head = `<div class="topbar"><div style="flex:1"><div class="h-title">待办</div></div><button class="icon-btn" data-a="search" aria-label="搜索">${ic('search')}</button></div>
+      <p class="h-sub" style="margin-top:-10px">处理完的会自动移走</p>
+      <div class="lens" id="ilens"><button class="${S.inbox === 'fix' ? 'on' : ''}" data-a="inboxTab" data-t="fix">需处理 ${fixN}</button><button class="${S.inbox === 'check' ? 'on' : ''}" data-a="inboxTab" data-t="check">待平台核对 ${net.length}</button><i class="lens-thumb"></i></div>`;
+    if (S.inbox === 'fix') {
+      if (!fixN) return head + `<div class="empty-state"><div class="es-ic">${ic('check')}</div><b>没有需要处理的设备</b>失败、冲突和差异都清空了</div>`;
+      const grp = (title, color, list, kind, btn) => list.length ? `<div class="inbox-group"><div class="ig-head"><i style="background:${color}"></i><b>${title}</b><small>${list.length}</small>${btn || ''}</div>
+        ${list.map(d => `<div class="task k-${kind}" data-a="dev" data-id="${d.id}" role="button" tabindex="0"><span style="min-width:0"><b><span class="num">${d.room}</span>${d.bed ? d.bed + '床' : ''}<span class="pill p-empty">${d.floor} · ${MODEL[d.model].short}</span></b><small class="mono">${d.code}</small><span class="why">${ic(kind === 'warn' ? 'clock' : 'alert')}${esc(title === '位置冲突' || title === '平台有差异' ? d.note : d.why)}</span></span>
+          ${title === '配网失败' || title === '待复查' ? `<button class="btn primary" data-a="quickProv" data-id="${d.id}">${ic('refresh')}重试</button>` : `<button class="btn" data-a="dev" data-id="${d.id}">查看</button>`}</div>`).join('')}</div>` : '';
+      return head
+        + grp('配网失败', 'var(--bad)', fail, 'bad', fail.length > 1 ? `<button data-a="retryAll">${ic('refresh')}全部重试</button>` : '')
+        + grp('待复查', 'var(--warn)', warn, 'warn')
+        + grp('位置冲突', 'var(--bad)', conf, 'bad')
+        + grp('平台有差异', 'var(--bad)', diff, 'bad');
+    }
+    if (!net.length) return head + `<div class="empty-state"><div class="es-ic">${ic('check')}</div><b>全部核对完了</b>配网成功的设备都已在平台确认</div>`;
+    const fl = ['全部', ...floors().filter(f => net.some(d => d.floor === f))];
+    if (!fl.includes(S.checkFloor)) S.checkFloor = '全部';
+    const shown = net.filter(d => S.checkFloor === '全部' || d.floor === S.checkFloor);
+    const byRoom = new Map(); shown.forEach(d => { const k = d.floor + ' ' + d.room; if (!byRoom.has(k)) byRoom.set(k, []); byRoom.get(k).push(d); });
+    const allOn = shown.every(d => S.sel.has(d.id));
+    return head + `
+      <div class="chips" style="margin-bottom:6px">${fl.map(f => `<button class="chip ${S.checkFloor === f ? 'on' : ''}" data-a="checkFloor" data-f="${f}">${f} <b>${f === '全部' ? net.length : net.filter(d => d.floor === f).length}</b></button>`).join('')}</div>
+      <div class="tip" style="background:var(--net-s);margin:8px 0 4px">${ic('site')}<span>在业务平台上确认设备<b>已在线、房间号一致</b>后，勾选并标记"已核对"。</span></div>
+      <div class="ig-head"><b>${shown.length} 台待核对</b><button data-a="selAll">${allOn ? '取消全选' : '全选'}</button></div>
+      <div class="list">${[...byRoom.entries()].map(([k, list]) => list.map(d => `<div class="row" style="grid-template-columns:auto auto 1fr auto" data-a="sel" data-id="${d.id}" role="button" tabindex="0"><span class="check-box ${S.sel.has(d.id) ? 'on' : ''}">${ic('check')}</span><span class="model-ic c-net ${d.model === 'L4P' ? 'l4p' : ''}">${ic(MODEL[d.model].icon)}</span><span class="row-main"><b>${d.floor} ${loc(d)}</b><small class="mono">${d.code}</small></span><span class="row-end"><button class="icon-btn ghost" style="width:32px;height:32px" data-a="dev" data-id="${d.id}" aria-label="详情">${ic('right')}</button></span></div>`).join('')).join('')}</div>
+      ${S.sel.size ? `<div class="confirm-bar"><span>已选 ${S.sel.size} 台</span><button class="btn" style="background:rgba(128,128,128,.25);color:inherit" data-a="selClear">取消</button><button class="btn lime" data-a="selMark">${ic('check')}标记已核对</button></div>` : ''}`;
+  };
+  MOUNT.inbox = v => { const l = $('#ilens', v); if (l) slideThumb(l, 'inbox'); };
+
+  /* ======================= 设置 ======================= */
+  PAGES.settings = {
+    render: () => {
+      const c = counts();
+      const sw = (k, label, sub, icon) => `<div class="set-row"><span class="row-ic">${ic(icon)}</span><span class="sr-main"><b>${label}</b><small>${sub}</small></span><button class="switch ${S.set[k] ? 'on' : ''}" data-a="setSw" data-k="${k}" aria-label="${label}"></button></div>`;
+      return `${navbar('设置')}
+      <div class="site-card"><small>当前机构</small><h3>${esc(D.name)}</h3><div class="sc-stats"><div><b>${D.tables.length}</b><small>台账</small></div><div><b>${c.filled}</b><small>已登记</small></div><div><b>${c.checked}</b><small>已核对</small></div></div></div>
+      <div class="set-group">
+        <button class="set-row" data-a="sites"><span class="row-ic">${ic('site')}</span><span class="sr-main"><b>切换 / 新建机构</b><small>每个机构的数据各自独立</small></span>${ic('right')}</button>
+        <button class="set-row" data-a="pkgExport"><span class="row-ic">${ic('archive')}</span><span class="sr-main"><b>导出项目包</b><small>不含 WiFi 密码，可以发给同事</small></span>${ic('right')}</button>
+        <button class="set-row" data-a="search"><span class="row-ic">${ic('search')}</span><span class="sr-main"><b>跨机构搜索编码</b><small>查一台设备装在哪个机构</small></span>${ic('right')}</button>
+      </div>
+      <div class="set-label">扫码</div>
+      <div class="set-group">
+        ${sw('continuous', '连续扫码 · 自动填入', '扫到就填下一位置，不用点确认', 'scan')}
+        <div class="set-row"><span class="row-ic">${ic('sound')}</span><span class="sr-main"><b>成功提示音</b><small><button data-a="tryBeep" style="color:var(--ink-2);text-decoration:underline">试听</button></small></span><button class="switch ${S.set.sound ? 'on' : ''}" data-a="setSw" data-k="sound" aria-label="成功提示音"></button></div>
+        ${sw('voice', '语音播报下一位置', '不用低头看屏幕', 'voice')}
+        ${sw('mute', '关闭扫码振动', '', 'vibrate')}
+      </div>
+      <div class="set-label">配网</div>
+      <div class="set-group">
+        <div class="set-row"><span class="row-ic">${ic('layers')}</span><span class="sr-main"><b>并发台数</b><small>一间房最多 5 台</small></span><span class="conc">${[1, 2, 3, 4, 5].map(n => `<button class="${S.set.conc === n ? 'on' : ''}" data-a="conc" data-n="${n}">${n}</button>`).join('')}</span></div>
+        ${sw('retry', '失败自动重试一次', '', 'refresh')}
+        <button class="set-row" data-a="wifi"><span class="row-ic">${ic('wifi')}</span><span class="sr-main"><b>${esc(S.wifi)}</b><small>已保存的网络</small></span>${ic('right')}</button>
+      </div>
+      <div class="set-label">外观</div>
+      <div class="set-group"><div class="theme-pick">
+        <button class="${S.theme === 'light' ? 'on' : ''}" data-a="theme" data-v="light"><span class="mini" style="background:#F4F6FA"><i style="background:#2563EB;width:50%"></i><i style="background:#fff"></i><i style="background:#fff;width:70%"></i></span><b>${ic('sun')}浅色</b></button>
+        <button class="${S.theme === 'dark' ? 'on' : ''}" data-a="theme" data-v="dark"><span class="mini" style="background:#0C121D"><i style="background:#38BDF8;width:50%"></i><i style="background:#1A2436"></i><i style="background:#1A2436;width:70%"></i></span><b>${ic('moon')}深色</b></button>
+      </div></div>
+      <div class="set-label">关于</div>
+      <div class="set-group">
+        <div class="set-row"><span class="row-ic">${ic('leaf')}</span><span class="sr-main"><b>万椿设备调试助手 ${D.version}</b><small>构建号 ${D.build} · 数据全部保存在本机</small></span><button class="btn sm" data-a="update" id="updBtn">检查更新</button></div>
+        <button class="set-row" data-a="native"><span class="row-ic">${ic("gear")}</span><span class="sr-main"><b>高级工具</b><small>手动映射、归档与旧版操作</small></span></button>      </div>`;
+    }
+  };
+
+  /* ---------- 搜索 ---------- */
+  function openSearch(q = '') {
+    overlayKind = 'search';
+    $('#overlay').innerHTML = `<div class="search-ov" id="searchOv"><div class="search-bar"><label class="search-in">${ic('search')}<input id="sIn" placeholder="编码、房间号或型号" value="${esc(q)}" autocomplete="off" spellcheck="false"></label><button class="icon-btn" data-a="searchScan" aria-label="扫码查询">${ic('scan')}</button><button style="font-size:15px;font-weight:600;padding:0 4px" data-a="searchClose">取消</button></div><div class="search-res" id="sRes"></div></div>`;
+    const inp = $('#sIn'); inp.oninput = () => paintSearch(inp.value); paintSearch(q); setTimeout(() => inp.focus(), 50); chrome();
+  }
+  function paintSearch(q) {
+    const r = $('#sRes'); if (!r) return; q = q.trim();
+    if (!q) {
+      r.innerHTML = `<div class="set-label" style="margin-top:6px">试试</div><div class="hint-chips">${['L4P', '失败'].map(s => `<button class="chip" data-a="searchFill" data-q="${s}">${s}</button>`).join('')}</div>
+         `;
+      return;
+    }
+    searchOthers(q,r);const Q = q.toUpperCase();
+    const hits = slots().filter(d => (d.code && d.code.toUpperCase().includes(Q)) || d.room.toUpperCase().startsWith(Q) || (Q === '失败' && d.prov === '失败' && d.code) || MODEL[d.model].name.toUpperCase().includes(Q)).slice(0, 40);
+    const hl = s => { const i = s.toUpperCase().indexOf(Q); return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + Q.length)) + '</mark>' + esc(s.slice(i + Q.length)); };
+    r.innerHTML = hits.length ? `<div class="set-label" style="margin-top:4px">${hits.length >= 40 ? '前 40 条' : hits.length + ' 条结果'}</div><div class="list">${hits.map(d => { const st = stage(d); return `<button class="row" data-a="dev" data-id="${d.id}"><span class="model-ic c-${st} ${d.model === 'L4P' ? 'l4p' : ''}" ${st === 'empty' ? 'style="color:var(--ink-3)"' : ''}>${ic(MODEL[d.model].icon)}</span><span class="row-main"><b>${d.floor} ${hl(d.room)}${d.bed ? ' · ' + d.bed + '床' : ''}</b><small class="mono">${d.code ? hl(d.code) : '空位'}</small></span><span class="row-end"><span class="pill p-${st}">${st === 'bad' ? badKind(d) : STAGE[st]}</span></span></button>`; }).join('')}</div>`
+      : `<div class="empty-state"><b>没有找到 "${esc(q)}"</b>请核对编码或位置</div>`;
+  }
+  function closeSearch() { const el = $('#searchOv'); if (!el) return; el.classList.add('out'); overlayKind = null; setTimeout(() => { if (overlayKind !== 'scan') $('#overlay').innerHTML = ''; }, 200); chrome(); }
+
+  /* ---------- 其他弹层 ---------- */
+  function sitesSheet() {
+    openSheet(() => `${sheetHead('机构', '每个机构的台账、配网记录各自独立')}
+      <div class="list">
+        <div class="row"><span class="site-logo" style="width:34px;height:34px;border-radius:11px">${ic('leaf')}</span><span class="row-main"><b>${esc(D.name)}</b><small>${D.tables.length} 张台账 · ${slots().length} 个点位 · 当前</small></span><span class="row-end" style="color:var(--done)">${ic('check')}</span></div>
+        ${D.sites.filter(v=>v.id!==D.id).map(v=>`<button class="row" data-a="siteOther" data-id="${v.id}"><span class="row-ic">${ic("site")}</span><b>${esc(v.name)}</b></button>`).join("")}
+
+      </div>
+      <div class="btn-row" style="margin-top:14px"><button class="btn" data-a="pkgImport">${ic('download')}导入项目包</button><button class="btn primary" data-a="siteNew">${ic('plus')}新建机构</button></div>`, { static: true });
+  }
+
+  function historySheet() {
+    openSheet(() => `${sheetHead('配网历史', `最多保留 1000 条 · 共 ${P.history.length} 条`)}
+      <div class="btn-row" style="margin-bottom:12px"><button class="btn sm" data-a="pCopyHist">${ic('copy')}复制全部</button><button class="btn sm danger" data-a="noopClear">清空</button></div>
+      <div class="list">${P.history.map(h => streamRow({ dev: h.d, ok: h.ok, why: h.why, t: h.t })).join('')}
+      </div>`);
+  }
+  function replaceConfirm(code, d) {
+    openSheet(() => `${sheetHead('确认更换编码', `${d.floor} ${loc(d)} · 旧记录会保留`)}
+      <div class="card" style="display:grid;gap:10px">
+        <div style="display:flex;align-items:center;gap:10px"><span class="pill p-empty" style="width:34px;justify-content:center">旧</span><span class="mono" style="text-decoration:line-through;color:var(--ink-3)">${d.code}</span></div>
+        <div style="display:flex;align-items:center;gap:10px"><span class="pill p-done" style="width:34px;justify-content:center">新</span><span class="mono" style="font-weight:600">${code}</span></div>
+      </div>
+      <textarea class="note-in" style="margin-top:12px" rows="2" placeholder="更换原因（选填），例如：原设备无法开机" id="repNote"></textarea>
+      <p style="font-size:12.5px;color:var(--ink-3);line-height:1.6;margin:0 4px 14px">更换后新设备需要重新配网和核对，旧编码记为"已更换"。</p>
+      <div class="btn-row"><button class="btn" data-a="closeSheet">取消</button><button class="btn primary" data-a="doReplace" data-id="${d.id}" data-code="${code}">${ic('swap')}确认更换</button></div>`, { static: true });
+  }
+
+  /* ======================= 动作 ======================= */
+  const A = {
+    noop(){},
+    tab: el => switchTab(el.dataset.t),
+    homeFloor: el => { const f = el.dataset.floor; S.homeFloor = (S.homeFloor === f && f !== 'ALL') ? 'ALL' : f; renderView('home', false); },
+    back: () => pop(),
+    closeSheet: () => closeSheet(),
+    floor: el => push('floor', { floor: el.dataset.floor }),
+    lens: el => { S.lens = el.dataset.lens; const pg = pages[pages.length - 1]; renderPage(pg, false); },
+    room: el => openSheet(roomSheet(el.dataset.floor, el.dataset.room)),
+    dev: (el, e) => { e.stopPropagation(); openDev(el.dataset.id); },
+    copy: el => { navigator.clipboard && navigator.clipboard.writeText(el.dataset.text).catch(() => {}); toast('已复制 ' + el.dataset.text, { icon: 'copy' }); },
+    search: () => { closeAllSheets(); openSearch(); },
+    searchClose: () => closeSearch(),
+    searchFill: el => { $('#sIn').value = el.dataset.q; paintSearch(el.dataset.q); },
+    searchScan: () => { closeSearch(); setTimeout(() => openScanner({ mode: 'search' }), 120); },
+    settings: () => push('settings'),
+    sites: () => sitesSheet(),
+
+    scan: (el, e) => { e && e.stopPropagation(); openScanner({ table: el.dataset.table || null }); },
+    scanAt: (el, e) => { e && e.stopPropagation(); const d = byId(el.dataset.id); const t = tableOf(d); openScanner({ table: t.id, from: t.slots.indexOf(d) }); },
+    scanClose: () => closeScanner(),
+    scanHit: () => scanHit(),
+
+    scanTables: () => { if (SC.mode !== 'register') return; SC.phase = SC.phase === 'tables' ? (SC.ptr < 0 ? 'done' : 'aim') : 'tables'; renderScanner(); },
+    scanPickTable: el => { SC.table = D.tables.find(t => t.id === el.dataset.table); SC.ptr = nextEmpty(SC.table); SC.last = null; SC.phase = SC.ptr < 0 ? 'done' : 'aim'; if (SC.ptr >= 0) prepAim(); renderScanner(); },
+
+    scanSkip: () => { if (SC.mode !== 'register' || SC.ptr < 0) return; const from = SC.ptr; SC.ptr = nextEmpty(SC.table, SC.ptr + 1); if (SC.ptr === from || SC.ptr < 0) { toast('这是最后一个空位了', { tone: 'info' }); SC.ptr = from; return; } SC.phase = 'aim'; prepAim(); renderScanner(); },
+    scanManual: () => { SC.phase = 'manual'; renderScanner(); },
+    scanCancelManual: () => { SC.phase = 'aim'; renderScanner(); },
+
+    scanConfirm: () => { SC.phase = 'aim'; return register(SC.cand); },
+    scanToProv: () => { const f = SC.table.floor; closeScanner(); provPreset(f); },
+    table: el => push('table', { id: el.dataset.table }),
+    tfilter: el => { S.tableFilter[el.dataset.table] = el.dataset.f; refresh(); },
+    exportT: (el, e) => { e && e.stopPropagation(); exportSheet(el.dataset.table); },
+
+    newTable: () => push('newTable'),
+    nt: el => { const k = el.dataset.k; NT[k] = Math.max(+el.dataset.min, Math.min(+el.dataset.max, NT[k] + +el.dataset.d)); renderPage(pages[pages.length - 1], false); },
+    ntSw: el => { NT[el.dataset.k] = !NT[el.dataset.k]; renderPage(pages[pages.length - 1], false); },
+
+    importX: () => { IMP.step = 0; IMP.roles = ['楼栋', '楼层', '房间', '床位', '编码', '型号']; push('importX'); },
+
+    impBack: () => { IMP.step = 0; renderPage(pages[pages.length - 1], false); },
+
+    provFloor: (el, e) => { e && e.stopPropagation(); provPreset(el.dataset.floor); },
+    provRoom: el => { closeSheet(); provPreset(el.dataset.floor, el.dataset.room); },
+    pFloor: el => { const f = el.dataset.floor; P.floors.has(f) ? P.floors.delete(f) : P.floors.add(f); resetRooms(); renderView('prov', false); },
+    pRoom: el => { const k = el.dataset.k; P.rooms.has(k) ? P.rooms.delete(k) : P.rooms.add(k); renderView('prov', false); },
+    pRoomsAll: () => { const all = slots().filter(d => P.floors.has(d.floor) && provable(d) && P.types.has(d.model)).map(d => d.floor + '|' + d.room); const full = all.every(k => P.rooms.has(k)); P.rooms = full ? new Set() : new Set(all); renderView('prov', false); },
+    pType: el => { const m = el.dataset.m; if (P.types.has(m) && P.types.size === 1) return; P.types.has(m) ? P.types.delete(m) : P.types.add(m); renderView('prov', false); },
+    pIncl: () => { P.incl = !P.incl; resetRooms(); renderView('prov', false); },
+    pScan: () => provStartScan(),
+    pBack: () => { if(P.scanning)Wanchun.cancel();P.scanning = false; P.step = 'range'; renderView('prov', false); },
+    pRun: () => provStartRun(P.found),
+
+    pRf: el => { P.rf = el.dataset.f; renderView('prov', false); },
+    pRetry: () => { const list = P.done.filter(x => !x.ok).map(x => x.dev); P.missing = []; return provStartRun(list); },
+    pNew: () => { P.step = 'range'; P.found = []; P.done = []; resetRooms(); renderView('prov', true); },
+    pCopy: () => { const rows = [...P.done.map(x => [x.dev.code, x.dev.floor + ' ' + loc(x.dev), x.ok ? '成功' : '失败', x.why]), ...P.missing.map(d => [d.code, d.floor + ' ' + loc(d), '未扫到', '蓝牙没扫到'])]; navigator.clipboard && navigator.clipboard.writeText(rows.map(r => r.join('\t')).join('\n')).catch(() => {}); toast(`已复制 ${rows.length} 行 · 编码 / 位置 / 状态 / 说明`, { icon: 'copy' }); },
+
+    history: () => historySheet(),
+
+    replace: el => { const d = byId(el.dataset.id); closeAllSheets(); setTimeout(() => openScanner({ mode: 'replace', target: d, cb: replaceConfirm }), 200); },
+
+    inboxTab: el => { S.inbox = el.dataset.t; renderView('inbox', true); },
+    inboxCheck: () => { S.inbox = 'check'; switchTab('inbox'); },
+    checkFloor: el => { S.checkFloor = el.dataset.f; S.sel.clear(); renderView('inbox', false); },
+    sel: (el, e) => { const id = el.dataset.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); renderView('inbox', false); },
+    selAll: () => { const net = slots().filter(d => stage(d) === 'net' && (S.checkFloor === '全部' || d.floor === S.checkFloor)); const all = net.every(d => S.sel.has(d.id)); net.forEach(d => all ? S.sel.delete(d.id) : S.sel.add(d.id)); renderView('inbox', false); },
+    selClear: () => { S.sel.clear(); renderView('inbox', false); },
+
+    setSw: el => { const k = el.dataset.k; S.set[k] = !S.set[k]; el.classList.toggle('on', S.set[k]); if (k === 'sound' && S.set.sound) beep(); },
+    tryBeep: () => { const s = S.set.sound; S.set.sound = true; beep(); S.set.sound = s; },
+    conc: el => { S.set.conc = +el.dataset.n; renderPage(pages[pages.length - 1], false); },
+    theme: el => { S.theme = el.dataset.v; screen.classList.toggle('dark', S.theme === 'dark'); renderPage(pages[pages.length - 1], false); renderView(S.tab, false); },
+
+  };
+  function provPreset(floor, room) {
+    if (P.running) { switchTab('prov'); toast('正在配网，等这一轮结束再选新范围', { tone: 'info', icon: 'bt' }); return; }
+    closeAllSheets();
+    P.floors = new Set([floor]); P.step = 'range'; resetRooms();
+    if (room) P.rooms = new Set([floor + '|' + room]);
+    switchTab('prov');
+  }
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-a]');
+    if (!el || el.disabled) return;
+    const fn = A[el.dataset.a];
+    if(fn) Promise.resolve().then(()=>fn(el,e)).catch(fail);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.id === 'manualIn') A.manualOk();
+    if (e.key === 'Escape') { if (sheets.length) closeSheet(); else if (overlayKind === 'scan') closeScanner(); else if (overlayKind === 'search') closeSearch(); else if (pages.length) pop(); }
+
+  });
+  let pending, snapshot, videoStream, decoding=false, lastRead='', openPromise;
+  const fail=e=>toast(e.message||String(e),{tone:'bad'});
+  const clean=s=>String(s??'').replace(/[<>"'&]/g,x=>({'<':'＜','>':'＞','"':'＂',"'":'＇','&':'＆'}[x]));
+  const stamp=t=>t?new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+  function request(action,data={}){
+    if(pending)return Promise.reject(Error('上一项操作尚未结束'));
+    if(!window.Wanchun)return Promise.reject(Error('此操作需要 Android 设备'));
+    return new Promise((resolve,reject)=>{
+      pending={resolve,reject};
+      Wanchun.post(JSON.stringify({action,...data}));
+    });
+  }
+  function sync(raw){
+    const records=raw.history||[], latest=new Map();
+    records.forEach(r=>{const key=r.code.toUpperCase(); if(!latest.has(key))latest.set(key,r)});
+    const old = new Map(D.id===raw.id?slots().map(d=>[d.id,d]):[]);
+    const counts=new Map();
+    D.tables=(raw.tables||[]).map((table,i)=>{
+      const t={id:String(i),name:table.name,sheet:table.sheetName,edited:stamp(table.importedAt),floor:'',slots:[]};
+      t.slots=table.slots.map((r,j)=>{
+        const id=i+'-'+j, key=(r.deviceId||'').trim().toUpperCase(), record=latest.get(key);
+        const check=raw.checks?.[key], issue=raw.issues?.[key], prov=raw.results?.[key]||'待配网';
+        const log=[], regAt=stamp(r.createdAt),provAt=stamp(record?.t);
+        if(regAt)log.push({t:regAt,c:'reg',m:'扫码登记'});
+        if(record)log.push({t:provAt,c:record.ok?'done':'bad',m:record.message});
+        if(check?.State)log.push({t:clean(check.At),c:'done',m:check.State});
+        if(issue?.State)log.push({t:clean(issue.At),c:'warn',m:issue.State+' '+issue.Note});
+        if(key)counts.set(key,(counts.get(key)||0)+1);
+        return Object.assign(old.get(id)||{},{
+          id,table:t.id,row:r.row,room:clean(r.room)||'未分房间',bed:clean(r.bed),
+          floor:clean(r.Floor||'未分楼层'),code:clean(r.deviceId),original:r.deviceId,key,
+          model:(key||r.Model||'').includes('L4P')?'L4P':'X1',supported:/^(X1|L4P)_.+/.test(key),
+          prov,check:check?.State||'待核对',issueState:issue?.State||'',issue:'',note:issue?.Note||check?.Note||'',
+          issueNote:issue?.Note||'',why:record?.message||'',log,regAt,provAt
+        });
+      });
+      t.floor=t.slots[0]?.floor||'未分楼层';
+      return t;
+    });
+    slots().forEach(d=>{if(counts.get(d.key)>1)d.issue='位置冲突'});
+    Object.assign(D,{id:raw.id,sites:raw.sites||[],name:raw.name,version:clean(raw.version),build:raw.build,history:records});
+    Object.assign(S.set,raw.set);
+    S.wifi=raw.wifi||'选择网络';
+    P.history=records.map(r=>({d:slots().find(d=>d.key===r.code.toUpperCase())||{id:"",room:clean(r.label||r.code),code:clean(r.code),floor:""},ok:r.ok,why:r.message,t:stamp(r.t)})).filter(h=>h.d);
+    activity.length=0;
+    const registered=slots().filter(d=>d.regAt).sort((a,b)=>b.regAt.localeCompare(a.regAt)).slice(0,10);
+    for(const d of registered)activity.push({k:'scan',title:d.floor+' '+loc(d)+' 已登记',sub:d.code,t:d.regAt});
+    for(const r of records.slice(0,10))activity.push({t:stamp(r.t),k:r.ok?'ok':'bad',title:r.code+' '+(r.ok?'配网成功':'配网未完成'),sub:r.message});
+    for(const r of (raw.log||[]).slice(-6).reverse())activity.unshift({t:clean(r.slice(11,16)),k:'check',title:r.slice(17),sub:r.slice(0,10)});
+  }
+  window.receiveNative=message=>{
+    const res=typeof message==='string'?JSON.parse(message):message;
+    if(res.progress){if(P.running)showProgress(res.progress);return}
+    const job=pending;pending=null;
+    if(res.snapshot){
+      const first=!snapshot||snapshot.id!==res.snapshot.id;
+      snapshot=res.snapshot;
+      sync(snapshot);
+      if(first){
+        P.floors=new Set([floors().find(f=>slots().some(d=>d.floor===f&&provable(d)))||floors()[0]].filter(Boolean));P.rooms=null;S.homeFloor='ALL';
+        S.theme=localStorage.getItem('color')||'light';screen.classList.toggle('dark',S.theme==='dark');
+        switchTab('home');
+      }
+    }
+    if(res.error)job?job.reject(Error(res.error)):fail(Error(res.error));else job?.resolve(res);
+  };
+  window.backPage=()=>{
+    if(sheets.length)closeSheet();
+    else if(overlayKind==='scan')closeScanner();
+    else if(overlayKind==='search')closeSearch();
+    else if(pages.length)pop();
+    else if(S.tab!=='home')switchTab('home');
+    else return false;
+    return true;
+  };
+  function stopCamera(){
+    clearInterval(SC.timer);
+    videoStream?.getTracks().forEach(t=>t.stop());
+    videoStream=null;
+  }
+  async function startCamera(){
+    if(!window.Wanchun||!SC.open||SC.denied)return;
+    try{
+      if(openPromise)return; if(!videoStream){
+        openPromise??=navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+        videoStream=await openPromise; openPromise=null;
+      }
+      if(!SC.open||document.hidden||SC.phase!=='aim'){stopCamera();return}
+      const v=$('#scanner video');if(!v)return;
+      v.srcObject=videoStream;
+      clearInterval(SC.timer);SC.timer=setInterval(()=>scanHit().catch(fail),650);
+    }catch(e){openPromise=null;SC.denied=true;toast('相机不可用，请检查权限或使用相册、手输',{tone:'warn'})}
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();else if(SC.open&&SC.phase==='aim')startCamera()});
+  function validCode(code){if(!code||code.length>512||/[<>"'&\r\n\t]/.test(code)){toast('请核对设备编码',{tone:'warn'});return false}return true}
+  async function scanHit(){
+    const v=$('#scanner video');
+    if(!v?.videoWidth||decoding||SC.phase!=='aim'||pending)return;
+    decoding=true;
+    try{
+      const c=document.createElement('canvas');
+      c.width=Math.min(960,v.videoWidth);c.height=Math.round(c.width*v.videoHeight/v.videoWidth);
+      c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+      const list=JSON.parse(Wanchun.decode(c.toDataURL('image/jpeg',.82).split(',')[1]));
+      if(!list.length){lastRead='';return}
+      if(list[0]===lastRead)return;
+      lastRead=list[0];await choose(list);
+    }finally{decoding=false}
+  }
+  async function choose(list){
+    if(!SC.open||!list?.length||pending)return;
+    if(list.length>1){SC.choices=list;SC.phase='multi';renderScanner();return}
+    const target=SC.table,ptr=SC.ptr;const raw=list[0],{code}=await request('parse',{raw});if(target!==SC.table||ptr!==SC.ptr)return;
+    if(!SC.open||!validCode(code))return;
+    SC.raw=raw;SC.aim=code;
+    if(SC.mode==='replace'){const {target,cb}=SC;closeScanner();setTimeout(()=>cb(code,target),320);return}
+    if(SC.mode==='search'){closeScanner();setTimeout(()=>{openSearch();$('#sIn').value=code;paintSearch(code)},320);return}
+    if(!S.set.continuous){SC.cand=code;SC.phase='confirm';renderScanner();return}
+    await register(code);
+  }
+  async function provStartScan(list=targets()){
+    if(P.running||P.scanning)return;if(!list.length){toast('请先选择可配网设备',{tone:'warn'});return}
+    Object.assign(P,{tg:list,found:[],missing:[],scanning:true,step:'scan',label:[...P.floors].join('、')});
+    renderView('prov',true);
+    try{
+      const {found}=await request('scan');
+      P.found=list.filter(d=>found[d.key]);P.missing=list.filter(d=>!found[d.key]);
+      P.found.forEach(d=>d.address=found[d.key]);
+    }catch(e){P.step='range';throw e}
+    finally{P.scanning=false;renderView('prov',false)}
+  }
+  function showProgress(items){
+    const states=new Map(items.map(i=>[i.address,i.message]));
+    P.done=[];P.queue=[];P.lanes=[];
+    for(const d of P.batch){
+      const m=states.get(d.address);
+      if(!m||m==='等待')P.queue.push(d);
+      else if(/^(成功|失败)：/.test(m))P.done.push({dev:d,ok:m.startsWith('成功'),why:m.slice(3),t:now()});
+      else P.lanes.push({dev:d,stage:Math.max(0,STG.findIndex(s=>m.includes(s))),dur:900,retry:m.includes('重试'),message:clean(m)});
+    }
+    while(P.lanes.length<S.set.conc)P.lanes.push(null);
+    renderView('prov',false);runPill();
+  }
+  async function provStartRun(list){
+    if(!list.length||P.running||pending)return;
+    Object.assign(P,{paused:false,batch:list,total:list.length,step:'run',running:true,done:[],rf:'ok'});
+    showProgress([]);
+    try{
+      const {reports}=await request('run',{codes:list.map(d=>d.key),conc:S.set.conc,retry:S.set.retry});
+      P.done=(reports||[]).map(r=>({dev:list.find(d=>d.address===r.address),ok:r.ok,why:r.message,t:now()})).filter(x=>x.dev);
+      P.step='result';P.rf=P.done.some(x=>!x.ok)?'bad':'ok';
+    }catch(e){P.step='range';throw e}
+    finally{P.running=false;refresh()}
+  }
+  async function mark(list,state,note='',op='mark'){
+    await request(op,{codes:list.map(d=>d.key),state,note});
+    S.sel.clear();refresh();toast('已保存 '+list.length+' 台');
+  }
+  const quick=el=>{if(P.running||P.scanning)return;const d=byId(el.dataset.id);closeAllSheets();P.floors=new Set([d.floor]);switchTab('prov');return provStartScan([d])};
+  Object.assign(A,{
+    native:()=>request('native'),
+
+    siteOther:el=>request('site',{id:el.dataset.id}).then(resetSite),
+    siteNew:()=>openSheet(()=>`${sheetHead('新建机构','台账按机构独立保存')}<input id="org" class="note-in" placeholder="机构名称"><button class="btn lime block" data-a="addOrg">新建并切换</button>`),
+    addOrg:async()=>{await request('site',{name:$('#org').value});resetSite()},
+    pkgImport:async()=>{await request('package',{mode:'import'});resetSite()},
+    pkgExport:async()=>{await request('package',{mode:'export'});toast('项目包已导出')},
+    doExport:async el=>{await request('export',{mode:el.dataset.how,id:S.exportID});closeSheet();toast('已生成并校验表格')},
+    ntCreate:async()=>{
+      const rows=[];
+      for(const r of genRooms().filter(r=>!r.skip)){
+        if(NT.beds)for(const b of genBeds())rows.push([NT.floor,r.s,String(b),'','X1']);
+        if(NT.l4p||!NT.beds)rows.push([NT.floor,r.s,'','',NT.l4p?'L4P':'X1']);
+      }
+      await request('create',{name:NT.name,rows});afterAdd();
+    },
+    impPick:async el=>{
+      const r=await request('pick',{mode:el.dataset.mode||''});
+      IMP_ROWS=r.rows;IMP.name=r.name;IMP.sheet=r.sheet;IMP.header=r.columns.Header;
+      IMP.columns=['Building','Floor','Room','Bed','Code','Model'].map(k=>r.columns[k]);
+      IMP.roles=IMP.columns.map((c,i)=>c?ROLE_OPTS[i]:'不导入');IMP.step=1;renderPage(pages.at(-1),false);
+    },
+    impRole:el=>{
+      const i=+el.dataset.i;
+      if(!IMP.columns[i])return toast('原表没有该列',{tone:'info'});
+      IMP.roles[i]=ROLE_OPTS[(ROLE_OPTS.indexOf(IMP.roles[i])+1)%ROLE_OPTS.length];
+      renderPage(pages.at(-1),false)
+    },
+    impSave:async()=>{await request('import',{codes:IMP.roles});afterAdd()},
+    torch:async()=>{const t=videoStream?.getVideoTracks()[0];if(!t?.getCapabilities?.().torch)throw Error('相机不支持手电筒');await t.applyConstraints({advanced:[{torch:!SC.torch}]});SC.torch=!SC.torch},
+    scanChoose:el=>choose([SC.choices[+el.dataset.index]]),
+    scanGallery:async()=>choose((await request('image')).codes),
+    manualOk:()=>choose([$('#manualIn').value.trim()]),
+    scanReset:()=>{SC.phase='aim';prepAim();renderScanner()},
+    scanMove:()=>register(SC.aim,true),
+    scanUndo:async()=>{const d=SC.last;if(!d)return;await request('register',{id:d.id,mode:'undo',old:d.original});SC.ptr=SC.table.slots.indexOf(d);SC.last=null;SC.phase='aim';renderScanner()},
+
+    reprov:quick,quickProv:quick,
+    retryAll:()=>{const list=slots().filter(d=>d.prov==='失败'&&d.supported&&!d.issue);P.floors=new Set(list.map(d=>d.floor));switchTab('prov');return provStartScan(list)},
+    pPause:()=>{P.paused=!P.paused;Wanchun.pause(P.paused);renderView("prov",false)},
+    pStop:()=>Wanchun.cancel(),
+    pCopyHist:()=>navigator.clipboard.writeText(D.history.map(r=>[stamp(r.t),r.label,r.code,r.message,r.ssid].join('\t')).join('\n')).then(()=>toast('已复制')),
+    noopClear:()=>openSheet(()=>`${sheetHead('清空配网记录？','历史记录无法恢复')}<button class="btn block" data-a="clearHistory">确认清空</button>`),
+    clearHistory:async()=>{await request('clear');closeAllSheets();refresh()},
+    mark:el=>{const d=byId(el.dataset.id);return mark([d],d.check===el.dataset.v?'待核对':el.dataset.v,d.issueNote)},
+    issue:el=>{const d=byId(el.dataset.id);return mark([d],d.issueState===el.dataset.v?'':el.dataset.v,d.issueNote,'issue')},
+    checkRoom:el=>mark(roomsOf(el.dataset.floor).get(el.dataset.room).filter(d=>stage(d)==='net'),'已核对'),
+    selMark:()=>mark([...S.sel].map(byId),'已核对'),
+    doReplace:async el=>{const d=byId(el.dataset.id);await request('replace',{old:d.original,code:el.dataset.code,note:$('#repNote')?.value||''});closeAllSheets();refresh();toast('已更换设备')},
+  });
+  function resetSite(){closeSearch();closeAllSheets();popAll();S.sel.clear();P.step='range';P.found=[];P.done=[];P.rooms=null;S.checkFloor="全部";S.tableFilter={};switchTab('home');refresh()}
+  function afterAdd(){const t=D.tables.at(-1);P.floors=new Set([t.floor]);P.rooms=null;pop();setTimeout(()=>{refresh();push('table',{id:t.id})},240)}
+
+  function wifiSheet(){
+    S._wifiPick=S.wifi;
+    const networks=[...new Set([snapshot.wifi,...(snapshot.networks||[])].filter(Boolean))];
+    openSheet(()=>`${sheetHead('选择 WiFi','设备只支持 2.4G，密码仅在本机保存')}
+      <div class="list">${networks.map(n=>`<button class="row" data-a="wifiPick" data-n="${esc(n)}"><span class="row-ic">${ic('wifi')}</span><span class="row-main"><b>${esc(n)}</b><small>已保存的网络</small></span><span class="row-end">${n===S._wifiPick?ic('check'):''}</span></button>`).join('')}
+      <button class="row" data-a="wifiSave" data-new="1"><span class="row-ic">${ic('plus')}</span><span class="row-main"><b>添加或查找附近网络</b><small>在系统窗口输入名称和密码</small></span></button></div>
+      ${networks.length?`<button class="btn primary block" style="margin-top:14px" data-a="wifiSave">确认网络</button>`:''}`);
+  }
+  A.wifi=wifiSheet;
+  A.wifiPick=el=>{S._wifiPick=el.dataset.n;rerenderSheets()};
+  A.wifiSave=async el=>{
+    await request('wifi',{name:el.dataset.new?'':S._wifiPick,conc:S.set.conc,retry:S.set.retry});
+    closeSheet();refresh();
+  };
+  A.update=async el=>{
+    const {update}=await request('update',{mode:el.dataset.mode||''});
+    if(update.status==='available'){
+      openSheet(()=>`${sheetHead('发现新版本 '+esc(update.version),'万椿设备调试助手')}<p>${esc(update.notes)}</p><button class="btn primary block" data-a="update" data-mode="install">下载更新</button>`);
+    }else toast(update.message||'已完成检查',{tone:'info'});
+  };
+  let searchTimer;
+  function searchOthers(q,r){
+    clearTimeout(searchTimer);
+    if(!window.Wanchun||D.sites.length<2||q.length<2)return;
+    searchTimer=setTimeout(async()=>{
+      if(pending||$('#sIn')?.value.trim()!==q)return;
+      try{
+        const {hits}=await request('search',{code:q});
+        if($('#sIn')?.value.trim()!==q||!hits.length)return;
+        r.insertAdjacentHTML('beforeend',`<div class="set-label">其他机构</div><div class="list">${hits.map(h=>`<button class="row" data-a="siteOther" data-id="${h.id}"><span class="row-ic">${ic('site')}</span><span class="row-main"><b>${esc(h.name)} · ${esc(h.room)}</b><small>${esc(h.code)}</small></span>${ic('right')}</button>`).join('')}</div>`);
+      }catch(e){fail(e)}
+    },350);
+  }
+
+  const theme=A.theme;A.theme=el=>{theme(el);localStorage.setItem('color',S.theme)};
+  for(const k of ['setSw','conc']){
+    const fn=A[k];A[k]=async el=>{
+      fn(el);
+      const {conc,retry}=S.set;
+      await request('settings',S.set);
+      if(k==='conc'||el.dataset.k==='retry')await request('preferences',{conc,retry});
+      refresh();
+    };
+  }
+  if(!window.Wanchun)window.receiveNative({snapshot:{name:'本地工作台',tables:[],version:'开发预览',build:0}});
+
+})();

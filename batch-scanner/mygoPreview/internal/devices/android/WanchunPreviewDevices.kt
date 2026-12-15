@@ -33,6 +33,7 @@ import org.json.JSONObject
 class WanchunPreviewDevices : MyGoPlugin {
     private class Operation(val id: String, val activity: Activity, val reply: PluginReply) {
         val progress = linkedMapOf<String, JSONObject>()
+        var paused=false
         var job: Job? = null
         var dialog: AlertDialog? = null
         var lifecycle: LifecycleEventObserver? = null
@@ -44,6 +45,7 @@ class WanchunPreviewDevices : MyGoPlugin {
     private var cancelledThrough = 0L
 
     private var voice: android.speech.tts.TextToSpeech?=null
+    private var workspace: Workspace? = null
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         if(method=="feedback"){
             val app=PluginHost.activity?.applicationContext
@@ -61,6 +63,19 @@ class WanchunPreviewDevices : MyGoPlugin {
             reply.success(null)
             return
         }
+        if (method == "workspace") {
+            val host = PluginHost.activity as? ComponentActivity
+            if (host == null) { reply.failure(PluginFailure("NoActivity","页面不可用")); return }
+            host.runOnUiThread {
+                if (args.has("assets")) {
+                    workspace = Workspace(host,{active?.let(::cancel)},{active?.paused=it}).also { it.open(args,reply) }
+                } else if (args.has("progress")) {
+                    workspace?.send(args.getJSONObject("progress"))
+                    reply.success(null)
+                } else workspace?.resume(args,reply) ?: reply.failure(PluginFailure("Closed","页面已关闭"))
+            }
+            return
+        }
         if (method == "filesDirectory") {
             val directory = PluginHost.activity?.filesDir
             if (directory == null) {
@@ -70,7 +85,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             }
             return
         }
-        if (method == "provisionData" || method == "clearHistory") {
+        if (method == "provisionData" || method == "clearHistory" || method == "preferences") {
             val activity = PluginHost.activity
             if (activity == null) {
                 reply.failure(PluginFailure("NoActivity", "配网记录不可用"))
@@ -84,8 +99,15 @@ class WanchunPreviewDevices : MyGoPlugin {
                         return
                     }
                     val settings = store.settings()
-                    reply.success(JSONObject().put("concurrency", settings.optInt("concurrency", 5))
-                        .put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.snapshot()))
+                    if (method == "preferences") {
+                        check(active==null)
+                        store.saveSettings(settings.optString("ssid"),settings.optString("password"),
+                            args.getInt("concurrency").coerceIn(1,5),args.getBoolean("retryOnce"))
+                        reply.success(null)
+                        return
+                    }
+                    reply.success(JSONObject().put("concurrency", settings.optInt("concurrency", 3))
+                        .put("networks",JSONArray(store.networks().keys().asSequence().toList())).put("ssid",settings.optString("ssid")).put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.snapshot()))
                 } catch (_: Exception) {
                     reply.failure(PluginFailure("ReadFailed", "无法读取配网设置或历史"))
                 }
@@ -263,17 +285,18 @@ class WanchunPreviewDevices : MyGoPlugin {
         val store = ProvisionStore(activity,args.optString("Site","legacy"))
         val settings = store.settings()
         if (!saveOnly) store.history() // Surface damaged history before starting connections.
+        val chosen = args.optString("network")
         val ssid = EditText(activity).apply {
             hint = "Wi-Fi 名称"
             isSingleLine = true
-            setText(settings.optString("ssid"))
+            setText(chosen.ifBlank { settings.optString("ssid") })
         }
         val password = EditText(activity).apply {
             hint = "Wi-Fi 密码（开放网络可留空）"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSingleLine = true
-            setText(settings.optString("password"))
+            setText(if(chosen.isBlank()) settings.optString("password") else store.networks().optString(chosen))
         }
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -403,12 +426,22 @@ class WanchunPreviewDevices : MyGoPlugin {
         addresses.forEach { update(it, "等待") }
         val results = runBatch(addresses, concurrency, retryOnce,
             attempt = { address, attempt ->
+                while(operation.paused) kotlinx.coroutines.delay(200)
                 update(address, if (attempt == 1) "正在配网" else "正在重试")
                 store.checkpoint(JSONObject().put("code",discovered[address]).put("label",labels.optString(address))
                     .put("ssid",ssid).put("t",System.currentTimeMillis()).put("ok",false)
                     .put("message","待复查：任务中断或未收到结果"))
                 val device = adapter.getRemoteDevice(address)
-                BlufiSession(operation.activity.applicationContext, device, ssid, password).run()
+                BlufiSession(operation.activity.applicationContext, device, ssid, password, onLog={ line ->
+                    val phase = when {
+                        line.startsWith("连接中") -> "连接"
+                        line.startsWith("安全协商完成") -> "下发 WiFi"
+                        line.startsWith("安全协商") -> "安全协商"
+                        line.startsWith("已下发") -> "等待联网"
+                        else -> null
+                    }
+                    if(phase!=null) update(address,phase)
+                }).run()
             },
             completed = { address, attempts, result ->
                 val record = JSONObject().put("t", System.currentTimeMillis())

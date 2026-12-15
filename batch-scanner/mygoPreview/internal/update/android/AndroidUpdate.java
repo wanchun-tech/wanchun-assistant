@@ -56,7 +56,7 @@ final class AndroidUpdate {
     private static final String PACKAGE = "com.piliang.batch";
     private static final String ABI = "arm64-v8a";
     private static final String ABI_METADATA = "com.piliang.batch.update.ABI";
-    private static final String CERT = "7b946b6579869e69bbfb814748c7a400acfae8a0f480f44d8ad5de81e8085d6c";
+    private static final String CERT = "995dc4a93e7185bd5d7a64a8eb15ec8aecddf2b1f65de17855f9b74a5deac3f0";
     private static final String REPO = "wanchun-tech/wanchun-assistant";
     private static final URI API_LATEST = URI.create("https://api.github.com/repos/" + REPO + "/releases/latest");
     private static final URI RELEASE_LATEST = URI.create("https://github.com/" + REPO + "/releases/latest");

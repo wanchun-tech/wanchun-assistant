@@ -2,6 +2,10 @@
 
 正式包使用 `com.piliang.batch`，最低 Android 8.0。业务对照为 `61e4fbc5c5348a257964c083ed7c389f3ba9e1cb` 的 Rust/NSH 0.7.4。旧版行为、测试样本及验收步骤见 [MyGo 回归基线](../../docs/mygo-regression-baseline.md)。
 
+自 v0.9.3 起，正式版采用新的签名证书。旧签名版本无法覆盖升级。先按需导出资料，再卸载重装。证书 SHA-256 由打包脚本与 Android 更新器共同校验。
+
+Starting with v0.9.3, production builds use a new certificate. Builds signed with the previous key require a clean installation. Export any data you need before uninstalling. The packaging script and Android updater both verify the certificate SHA-256.
+
 ## 构建和测试
 
 ### 下载测试 APK
@@ -36,7 +40,7 @@ GitHub 的 `mygo-release` 环境仅开放给 `main` 分支，环境 Secrets 为 
 pwsh -NoProfile -File batch-scanner/mygoPreview/tools/package.ps1 -Abi arm64-v8a
 ```
 
-正式发行 ABI 为 `arm64-v8a`。脚本直接编译本目录的更新桥源码 `internal/update/android/AndroidUpdate.java`，使用本机原发行签名，并校验包名、版本、ABI、证书与 16 KiB 对齐。通过后将 APK 和同名 `.apk.json` 写入 `releases/v<版本>/`。选定隔离设备后用 `adb -s <serial> install -r <apk>` 安装，从桌面打开「万椿设备调试助手」。ABI 可指定 `x86_64` 或 `armeabi-v7a` 做兼容验证。使用 `adb shell run-as` 注入脱敏样本需要加 `-Debug`，其 APK 留在构建目录。
+正式发行 ABI 为 `arm64-v8a`。脚本直接编译本目录的更新桥源码 `internal/update/android/AndroidUpdate.java`，使用配置的正式签名，并校验包名、版本、ABI、证书与 16 KiB 对齐。通过后将 APK 和同名 `.apk.json` 写入 `releases/v<版本>/`。选定隔离设备后用 `adb -s <serial> install -r <apk>` 安装，从桌面打开「万椿设备调试助手」。ABI 可指定 `x86_64` 或 `armeabi-v7a` 做兼容验证。使用 `adb shell run-as` 注入脱敏样本需要加 `-Debug`，其 APK 留在构建目录。
 
 从本目录执行：
 

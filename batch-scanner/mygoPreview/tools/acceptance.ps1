@@ -1,4 +1,5 @@
 # Local acceptance build. Keep production identity and signing separate.
+param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$AcceptanceVersion)
 $ErrorActionPreference = 'Stop'
 $src = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("wanchun-" + [guid]::NewGuid().ToString('N'))
@@ -14,6 +15,7 @@ try {
     Get-ChildItem -Exclude build,.gradle,tools | Copy-Item -Destination $stage -Recurse -Force
     $cfg = Join-Path $stage 'mygo.json'
     $config = Get-Content $cfg -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($AcceptanceVersion) { $config.version = $AcceptanceVersion }
     $config.identifier = 'com.piliang.batch.acceptance'
     $config.name = '万椿助手·验收'
     $config | ConvertTo-Json -Depth 10 | Set-Content $cfg -Encoding utf8NoBOM

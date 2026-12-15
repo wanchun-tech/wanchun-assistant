@@ -165,6 +165,7 @@ type slot struct {
 }
 
 type workbook struct {
+	detected               mapping
 	mapping                mapping
 	name, sheet, sheetPath string
 	source                 []byte
@@ -246,8 +247,9 @@ func mappedWorkbook(name string, data []byte, m mapping) (*workbook, error) {
 			if err != nil {
 				return nil, err
 			}
-			if slots := mappedSlots(page.sheetChild("sheetData"), shared, m); len(slots) > 0 {
-				return &workbook{mapping: m, name: name, source: data, sheet: sheet.attr("", "name"), sheetPath: sheetPath, slots: slots}, nil
+			var detected mapping
+			if slots := mappedSlots(page.sheetChild("sheetData"), shared, m, &detected); len(slots) > 0 {
+				return &workbook{detected: detected, mapping: m, name: name, source: data, sheet: sheet.attr("", "name"), sheetPath: sheetPath, slots: slots}, nil
 			}
 		}
 	}
@@ -304,7 +306,7 @@ func cellText(cell *element, shared []string) string {
 	return strings.TrimSpace(text.String())
 }
 
-func mappedSlots(data *element, shared []string, m mapping) []slot {
+func mappedSlots(data *element, shared []string, m mapping, detected ...*mapping) []slot {
 	if data == nil {
 		return nil
 	}
@@ -367,6 +369,9 @@ func mappedSlots(data *element, shared []string, m mapping) []slot {
 	}
 	if header == 0 {
 		return nil
+	}
+	if len(detected) > 0 {
+		*detected[0] = mapping{Header: header, Building: buildingColumn, Floor: floorColumn, Room: roomColumn, Bed: bedColumn, Code: codeColumn, Model: typeColumn, Mixed: m.Mixed}
 	}
 	var slots []slot
 	var room string

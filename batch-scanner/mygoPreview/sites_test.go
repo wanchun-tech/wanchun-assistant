@@ -108,9 +108,9 @@ func TestMappingRecoveryAndReplacement(t *testing.T) {
 }
 func TestSitePanel(t *testing.T) {
 	f := fixtureField(t)
-	v := ui.NewTester(func() { ui.Column().Children(f.projectPage) }, 390, 1300)
+	v := ui.NewTester(func() { ui.Column().Children(func() { f.projectPage(func() {}, func(string) {}, func() {}) }) }, 390, 1300)
 	v.Frame()
-	if _, ok := v.Find("施工进度"); !ok {
+	if _, ok := v.Find("空间剖面"); !ok {
 		t.Fatal("missing progress")
 	}
 }
@@ -152,5 +152,30 @@ func TestSiteIsolation(t *testing.T) {
 func TestRecoverySummary(t *testing.T) {
 	if !strings.Contains(batchSummary([]devices.Result{{Message: "超时"}, {OK: true}}, 2), "待复查 1") {
 		t.Fatal("timeout classification")
+	}
+}
+
+func TestDashboardFloors(t *testing.T) {
+	f := fixtureField(t)
+	f.tables.Set([]savedTable{{Slots: []savedSlot{{Floor: "3楼", Code: "X1_1"}, {Floor: "3楼"}, {Floor: "5楼", Code: "X1_2"}, {}}}})
+	stats := summarize(f.tables.Get(), map[string]string{"X1_1": "成功"}, map[string]check{"X1_1": {State: "已核对"}})
+	if len(stats) != 4 || stats[0] != (floorStats{"", 4, 2, 1, 1}) {
+		t.Fatal(stats)
+	}
+	scope := ""
+	v := ui.NewTester(func() {
+		ui.Column().Children(func() { f.projectPage(func() {}, func(v string) { scope = v }, func() {}) })
+	}, 390, 1600)
+	v.Frame()
+	if err := v.Click("3楼"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if _, ok := v.Find("1/2"); !ok {
+		t.Fatal("missing selected floor count")
+	}
+	v.Click("批量配网")
+	if scope != "3楼" {
+		t.Fatal(scope)
 	}
 }

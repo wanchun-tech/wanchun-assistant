@@ -29,7 +29,7 @@ internal class ProvisionStore(private val context: Context,private val site: Str
         return JSONObject()
             .put("ssid", preferences.getString("ssid", "").orEmpty())
             .put("password", preferences.getString("password", "").orEmpty())
-            .put("concurrency", preferences.getInt("concurrency", 5).coerceIn(1, 5))
+            .put("concurrency", preferences.getInt("concurrency", 3).coerceIn(1, 5))
             .put("retryOnce", preferences.getBoolean("retry_once", true))
     }
 

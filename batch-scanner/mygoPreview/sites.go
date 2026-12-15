@@ -321,19 +321,39 @@ func fieldApp(window func() *mygo.Window) {
 	msg := ui.NewSignal("正在读取项目")
 	gen := ui.NewSignal(0)
 	view := ui.Current()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		dir, e := devices.FilesDirectory(ctx)
-		view.Post(func() {
-			if e != nil || !filepath.IsAbs(dir) {
-				msg.Set(fmt.Sprint("无法读取项目 ", e))
-				return
+	loading := ui.NewSignal(false)
+	load := func() {
+		if loading.Get() {
+			return
+		}
+		loading.Set(true)
+		msg.Set("正在读取项目")
+		go func() {
+			for attempt := 0; attempt < 2; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				dir, err := devices.FilesDirectory(ctx)
+				cancel()
+				if err == nil && filepath.IsAbs(dir) {
+					view.Post(func() { msg.Set("正在打开工作台…") })
+					if serveWorkspace(dir) {
+						view.Post(func() { root.Set(dir); loading.Set(false) })
+					}
+					return
+				}
+				if attempt == 0 {
+					view.Post(func() { msg.Set("正在重新连接应用存储…") })
+				}
 			}
-			root.Set(dir)
+			view.Post(func() { msg.Set("暂时无法读取应用存储，请重试。"); loading.Set(false) })
+		}()
+	}
+	load()
+	ui.Show(func() bool { return root.Get() == "" }, func() {
+		sectionCard("万椿设备调试助手", func() {
+			ui.Text(msg)
+			ui.Show(func() bool { return !loading.Get() }, func() { primaryAction("重新读取项目").OnClick(load) })
 		})
-	}()
-	ui.Show(func() bool { return root.Get() == "" }, func() { ui.Text(msg) })
+	})
 	ui.For(func() []int {
 		if root.Get() == "" {
 			return nil

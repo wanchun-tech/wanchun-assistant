@@ -4,13 +4,13 @@
 
 [下载正式版 APK / Download signed APK](https://github.com/wanchun-tech/wanchun-assistant/releases/latest/download/wanchun-assistant-mygo-arm64-v8a.apk) · Android 8+ · ARM64
 
-正式版包名为 `com.piliang.batch`。升级前建议导出重要表格。旧版正式应用数据归入默认项目，独立验收版数据需通过项目包导入。项目包包含现场资料，请勿公开上传。
+正式版包名为 `com.piliang.batch`。从 v0.9.3 起使用新的正式签名。使用旧签名的用户需先卸载旧版，再安装新版。卸载会删除本机台账、项目、设置和配网记录。如需保留，请先导出项目包。项目包包含现场资料，请勿公开上传。
 
-1. 在「项目」选择机构，再到「入库」导入 Excel 或按楼层、房间、床位生成表格。编号可保留、跳过或替换数字 4。
+1. 在「现场」点击机构名称切换或新建机构，再到「台账」导入 Excel 或按楼层、房间、床位生成表格。编号可保留、跳过或替换数字 4。
 2. 集中扫描二维码或条形码，多码时选择目标再确认。完成后在「配网」选择区域，核对网络后分批处理。
 3. X1 和 L4P 支持蓝牙配网。其他型号可登记。设备位置来自当前项目，绑定和在线核验在原业务平台完成。
 
-The production app uses `com.piliang.batch`. Export important sheets before upgrading. Existing production records stay in the default project. Import separate acceptance data via project packages. Keep site data private.
+The production app uses `com.piliang.batch`. Version 0.9.3 introduces a new signing certificate. Uninstall older builds signed with the former certificate before installing this version. Uninstalling removes local projects, tables, settings and provisioning history. Export a project package first if needed. Keep site data private.
 
 1. Select a site and import Excel or generate floor, room and bed labels. Keep, skip or replace the digit 4.
 2. Scan QR or linear barcodes, choose among multiple results and confirm. Provision by area after checking the network.

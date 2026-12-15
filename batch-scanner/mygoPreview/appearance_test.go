@@ -20,7 +20,7 @@ func TestFloatingBottomTabs(t *testing.T) {
 				ui.Box().Style(s.Height(1000), s.NoShrink(true))
 				ui.Text("最后一项")
 			})
-			bottomTabs(selected, safe)
+			bottomTabs(selected, safe, func() {})
 		})
 	}, 360, height)
 	view.SetInsets(24, 4, bottomInset, 4)
@@ -32,7 +32,7 @@ func TestFloatingBottomTabs(t *testing.T) {
 		var first ui.Rect
 		for i, label := range tabs {
 			box, ok := view.Find(label)
-			if !ok || box.W < 48 || box.H < 48 {
+			if !ok || box.W < min(48, (width-90)/4) || box.H < 48 {
 				t.Fatalf("%g DIPs: tab %q has invalid touch bounds %+v", width, label, box)
 			}
 			if i == 0 {
@@ -82,5 +82,48 @@ func TestFloatingBottomTabs(t *testing.T) {
 	view.Frame()
 	if _, ok := view.Find("设置"); !ok || selected.Get() != len(tabs)-1 {
 		t.Fatal("tabs did not restore the current selection after the keyboard closed")
+	}
+}
+
+func TestNetworkDockAndScan(t *testing.T) {
+	selected := ui.NewSignal(2)
+	busy := ui.NewSignal(false)
+	scans, cameras := 0, 0
+	v := ui.NewTester(func() {
+		safe := ui.Current().SafeArea()
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			tabPage(func() bool { return true }, func() float32 { return tabPageBottom(safe.Get().Bottom) + 76 }, func() { ui.Box().Style(s.Height(1600)); ui.Text("末项") })
+			networkDock(func() bool { return selected.Get() == 2 }, safe, busy, func() { scans++ })
+			bottomTabs(selected, safe, func() { cameras++ })
+		})
+	}, 390, 844)
+	v.SetInsets(20, 0, 24, 0)
+	for _, w := range []float32{320, 390, 430} {
+		v.Resize(w, 844)
+		for _, dy := range []float32{-3000, 3000} {
+			v.Frame()
+			v.Scroll(ui.Point{X: 120, Y: 160}, 0, dy)
+			v.Frame()
+			b, ok := v.Find("扫描附近设备")
+			if !ok || math.Abs(float64(844-24-tabBarGap-tabBarHeight-b.Y-b.H-7-10)) > 1 {
+				t.Fatalf("width %v, dock %+v", w, b)
+			}
+			if dy > 0 {
+				last, ok := v.Find("末项")
+				if !ok || last.Y+last.H > b.Y-7 {
+					t.Fatalf("obscured %+v", last)
+				}
+			}
+		}
+	}
+	v.Click("扫描附近设备")
+	v.Click("扫码")
+	if scans != 1 || cameras != 1 {
+		t.Fatal(scans, cameras)
+	}
+	selected.Set(1)
+	v.Frame()
+	if _, ok := v.Find("扫描附近设备"); ok {
+		t.Fatal("dock visible outside network tab")
 	}
 }

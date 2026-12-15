@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
@@ -35,10 +36,33 @@ func (f *field) scanSettings() {
 		f.option("关闭扫码振动", &f.site.MuteVibration)
 	})
 }
-func (f *field) projectPage() {
-	pageTitle("项目")
+func (f *field) projectPage(scan func(), network func(string), settings func()) {
+	var devices, rooms ui.Element
 	manage := ui.NewSignal(false)
-	action("切换 / 新建 / 导入项目").Disabled(f.locked).OnClick(func() { manage.Set(!manage.Get()) })
+	floor := ui.NewSignal("")
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Column().Role(ui.RoleButton).Label("切换 / 新建 / 导入项目").Disabled(f.locked).OnClick(func() { manage.Set(!manage.Get()) }).Style(s.Grow(1), s.Basis(0), s.Gap(4)).Children(func() {
+			ui.Text(func() string { f.rev.Get(); return f.site.Name + " ⌄" }).Style(s.FontSize(21), s.FontWeight(s.Semibold), s.MaxLines(2))
+			caption(func() string {
+				f.rev.Get()
+				for _, v := range summarize(f.tables.Get(), f.results(), f.site.Checks) {
+					if v.Name == floor.Get() {
+						name := v.Name
+						if name == "" {
+							name = "整栋"
+						}
+						return fmt.Sprintf("%s %d 台 · 整体完工 %d%%", name, v.Total, 100*v.Checked/max(1, v.Total))
+					}
+				}
+				return "空间工作台"
+			})
+		})
+		icon := func(label string, svg *ui.SVG, tap func()) {
+			ui.Column().Role(ui.RoleButton).Label(label).OnClick(tap).Style(s.Width(42), s.Height(42), s.Align(s.Center), s.Justify(s.Center), s.Radius(16), s.Background(cardSurface())).Children(func() { ui.Icon(svg).Style(s.Width(21), s.Height(21), s.TextColor(s.Palette.Text)) })
+		}
+		icon("搜索", ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>`)), func() { devices.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start}) })
+		icon("打开设置", settingsIcon, settings)
+	})
 	ui.Show(manage, func() {
 		sectionCard("机构管理", func() {
 			name := ui.NewSignal("")
@@ -116,9 +140,8 @@ func (f *field) projectPage() {
 		})
 	})
 
-	caption(f.status)
+	ui.Show(func() bool { return f.status.Get() != "" }, func() { caption(f.status) })
 	query := ui.NewSignal("")
-	floor := ui.NewSignal("")
 	room := ui.NewSignal("")
 	note := ui.NewSignal("")
 	state := ui.NewSignal("全部状态")
@@ -131,7 +154,12 @@ func (f *field) projectPage() {
 			if floor.Get() != "" && floor.Get() != l.floor || room.Get() != "" && room.Get() != l.room || !strings.Contains(k+" "+strings.ToUpper(l.label(k)), strings.ToUpper(strings.TrimSpace(query.Get()))) {
 				continue
 			}
-			if state.Get() != "全部状态" && state.Get() != l.status(r[k]) && !(state.Get() == "待核对" && f.site.Checks[k].State == "") && state.Get() != f.site.Checks[k].State && state.Get() != f.site.Issues[k].State {
+			if state.Get() == "异常处理" {
+				st := l.status(r[k])
+				if st != "失败" && st != "待复查" && st != "位置冲突" && f.site.Checks[k].State != "有差异" && f.site.Issues[k].State != "待处理" && f.site.Issues[k].State != "待复测" {
+					continue
+				}
+			} else if state.Get() != "全部状态" && state.Get() != l.status(r[k]) && !(state.Get() == "待核对" && f.site.Checks[k].State == "") && state.Get() != f.site.Checks[k].State && state.Get() != f.site.Issues[k].State {
 				continue
 			}
 			list = append(list, k)
@@ -139,53 +167,71 @@ func (f *field) projectPage() {
 		slices.Sort(list)
 		return list
 	}
-	sectionCard("施工进度", func() {
-		caption(func() string {
-			f.rev.Get()
-			r := f.results()
-			counts := map[string]int{}
-			areas := map[string][3]int{}
-			var empty, filled int
-			for _, t := range f.tables.Get() {
-				for _, s := range t.Slots {
-					if s.Code == "" {
-						empty++
-					} else {
-						filled++
+	expand := ui.NewSignal(false)
+	f.dashboard(floor, func(v string, show bool) {
+		floor.Set(v)
+		room.Set("")
+		expand.Set(show)
+		if show {
+			rooms.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+		}
+	}, scan, func() { network(floor.Get()) }, func(v string) {
+		room.Set("")
+		query.Set("")
+		state.Set(v)
+		expand.Set(false)
+		devices.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+	})
+	details := ui.NewSignal(false)
+	quietAction("施工明细与重复检查").OnClick(func() { details.Set(!details.Get()) })
+	ui.Show(details, func() {
+		sectionCard("施工进度", func() {
+			caption(func() string {
+				f.rev.Get()
+				r := f.results()
+				counts := map[string]int{}
+				areas := map[string][3]int{}
+				var empty, filled int
+				for _, t := range f.tables.Get() {
+					for _, s := range t.Slots {
+						if s.Code == "" {
+							empty++
+						} else {
+							filled++
+						}
 					}
 				}
-			}
-			for k, l := range f.spots() {
-				st := l.status(r[k])
-				counts[st]++
-				a := strings.TrimSpace(l.building + " " + l.floor)
-				if a == "" {
-					a = "未分楼层"
+				for k, l := range f.spots() {
+					st := l.status(r[k])
+					counts[st]++
+					a := strings.TrimSpace(l.building + " " + l.floor)
+					if a == "" {
+						a = "未分楼层"
+					}
+					n := areas[a]
+					n[0]++
+					if st == "成功" {
+						n[1]++
+					}
+					if f.site.Checks[k].State == "已核对" {
+						n[2]++
+					}
+					areas[a] = n
 				}
-				n := areas[a]
-				n[0]++
-				if st == "成功" {
-					n[1]++
+				var lines []string
+				for a, n := range areas {
+					line := fmt.Sprintf("%s · 登记 %d  配网成功 %d", a, n[0], n[1])
+					if !f.site.HideChecks {
+						line += fmt.Sprintf("  核对 %d", n[2])
+					}
+					lines = append(lines, line)
 				}
-				if f.site.Checks[k].State == "已核对" {
-					n[2]++
-				}
-				areas[a] = n
-			}
-			var lines []string
-			for a, n := range areas {
-				line := fmt.Sprintf("%s · 登记 %d  配网成功 %d", a, n[0], n[1])
-				if !f.site.HideChecks {
-					line += fmt.Sprintf("  核对 %d", n[2])
-				}
-				lines = append(lines, line)
-			}
-			slices.Sort(lines)
-			return fmt.Sprintf("%d 张表 · 已填 %d 行 · 空缺 %d · 重复 %d\n成功 %d · 失败 %d · 待复查 %d · 待配网 %d\n仅登记 %d · 位置冲突 %d\n", len(f.tables.Get()), filled, empty, filled-len(f.spots()), counts["成功"], counts["失败"], counts["待复查"], counts["待配网"], counts["仅登记"], counts["位置冲突"]) + strings.Join(lines, "\n")
+				slices.Sort(lines)
+				return fmt.Sprintf("%d 张表 · 已填 %d 行 · 空缺 %d · 重复 %d\n成功 %d · 失败 %d · 待复查 %d · 待配网 %d\n仅登记 %d · 位置冲突 %d\n", len(f.tables.Get()), filled, empty, filled-len(f.spots()), counts["成功"], counts["失败"], counts["待复查"], counts["待配网"], counts["仅登记"], counts["位置冲突"]) + strings.Join(lines, "\n")
+			})
 		})
 	})
-	expand := ui.NewSignal(false)
-	action("按楼层查看房间进度").OnClick(func() { expand.Set(!expand.Get()) })
+	rooms = action("按楼层查看房间进度").OnClick(func() { expand.Set(!expand.Get()) })
 	ui.Show(expand, func() {
 		type area struct {
 			B, F, R             string
@@ -224,19 +270,36 @@ func (f *field) projectPage() {
 			slices.SortFunc(out, func(a, b area) int { return strings.Compare(a.B+a.F+a.R, b.B+b.F+b.R) })
 			return out
 		}
-		ui.For(func() []area { return group(false) }, func(v area) area { return v }, func(v area) {
-			actionRow(fmt.Sprintf("%s %s · 登记 %d/%d · 成功 %d", v.B, v.F, v.Filled, v.Total, v.Done)).OnClick(func() { floor.Set(v.F); room.Set("") })
+		ui.Row().Style(s.Wrap(true), s.Gap(6), s.Width(s.Fill)).Children(func() {
+			ui.For(func() []area { return group(false) }, func(v area) area { return v }, func(v area) {
+				action(fmt.Sprintf("%s %s · %d/%d", v.B, v.F, v.Filled, v.Total)).Style(s.Radius(16), s.MinHeight(36)).OnClick(func() { floor.Set(v.F); room.Set("") })
+			})
 		})
-		ui.For(func() []area { return group(true) }, func(v area) area { return v }, func(v area) {
-			actionRow(fmt.Sprintf("%s %s 房 · 登记 %d/%d · 成功 %d", v.B, v.R, v.Filled, v.Total, v.Done)).OnClick(func() { room.Set(v.R); expand.Set(false); state.Set("全部状态"); query.Set("") })
+		cardTitle("房间进度")
+		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Width(s.Fill)).Children(func() {
+			ui.For(func() []area { return group(true) }, func(v area) area { return v }, func(v area) {
+				bg, fg := "#E9EFF8", "#475A75"
+				if v.Done == v.Total {
+					bg, fg = "#DAF6F0", "#087867"
+				} else if v.Filled > 0 {
+					bg, fg = "#E1EDFF", "#245FC8"
+				}
+				action(fmt.Sprintf("%s %s 房\n%d/%d 配网", v.B, v.R, v.Done, v.Total)).Style(s.Width(s.Percent(47)), s.MinHeight(68), s.Background(s.Hex(bg)), s.TextColor(s.Hex(fg))).OnClick(func() {
+					room.Set(v.R)
+					devices.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+					expand.Set(false)
+					state.Set("全部状态")
+					query.Set("")
+				})
+			})
 		})
 	})
-	sectionCard("设备与平台核对", func() {
+	devices = sectionCard("设备与平台核对", func() {
 		labeledInput("搜索编码、位置或型号", query)
 		f.scanButton("扫码查询", query)
 		labeledInput("楼层 · 留空不限", floor)
 		labeledInput("房间 · 留空不限", room)
-		ui.Select(state, []string{"全部状态", "成功", "待配网", "待核对", "失败", "待复查", "仅登记", "位置冲突", "已核对", "有差异", "待处理", "待复测", "已解决"})
+		ui.Select(state, []string{"全部状态", "异常处理", "成功", "待配网", "待核对", "失败", "待复查", "仅登记", "位置冲突", "已核对", "有差异", "待处理", "待复测", "已解决"})
 		caption(func() string { return fmt.Sprintf("匹配 %d 台 · 点选设备维护", len(keys())) })
 		limit := ui.NewSignal(12)
 		ui.For(func() []string {
