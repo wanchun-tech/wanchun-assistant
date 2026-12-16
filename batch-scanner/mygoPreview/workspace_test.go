@@ -90,3 +90,142 @@ func TestWorkspaceImportMapping(t *testing.T) {
 		t.Fatal("missing device ID mapping accepted")
 	}
 }
+func TestEditorRoundTrip(t *testing.T) {
+	f := fixtureField(t)
+	w := workspaceSession{f: f}
+	if err := w.apply(workspaceCommand{Action: "create", Name: "初始", Rows: [][]string{{"2楼", "201", "1", "", "X1"}}}, payload{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.register(workspaceCommand{ID: "0-0", Code: "X1_TEST", Raw: "scan-source"}); err != nil {
+		t.Fatal(err)
+	}
+	old := f.tables.Get()[0]
+	c := workspaceCommand{Action: "edit", ID: "0", Old: old.ID, Name: "改名", Rows: [][]string{{"东楼", "3楼", "301", "2", "X1_TEST", "X1"}, {"东楼", "3楼", "302", "", "X1_TEST", "L4P"}}}
+	if w.apply(c, payload{}) == nil {
+		t.Fatal("duplicate accepted")
+	}
+	c.Rows[1][4] = ""
+	if err := w.apply(c, payload{}); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := f.store.load()
+	if err != nil || len(tables) != 1 || len(tables[0].Slots) != 2 || tables[0].Name != "改名.xlsx" {
+		t.Fatal(tables, err)
+	}
+	r := tables[0].Slots[0]
+	if r.Raw != old.Slots[0].Raw || r.CreatedAt != old.Slots[0].CreatedAt || r.Room != "301" || r.Building != "东楼" || r.Model != "X1" || r.Bed != "2" {
+		t.Fatal(r)
+	}
+	if _, err = f.store.open(tables[0]); err != nil {
+		t.Fatal(err)
+	}
+	if w.apply(c, payload{}) == nil {
+		t.Fatal("stale write")
+	}
+	c.Action = "delete"
+	c.Old = tables[0].ID
+	if err = w.apply(c, payload{}); err != nil {
+		t.Fatal(err)
+	}
+	if tables, err = f.store.load(); err != nil || len(tables) != 0 {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceSingleRecord(t *testing.T) {
+	f := fixtureField(t)
+	w := workspaceSession{f: f}
+	if err := w.apply(workspaceCommand{Action: "create", Name: "单行", Rows: [][]string{{"1楼", "101", "", "", "X1"}}}, payload{}); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(mode, state, code string, row ...string) error {
+		action := "row"
+		if mode == "above" || mode == "below" {
+			action = "insert"
+		}
+		return w.apply(workspaceCommand{Action: action, ID: "0", Old: f.tables.Get()[0].ID, Mode: mode, State: state, Code: code, Rows: [][]string{row}}, payload{})
+	}
+	if err := apply("add", "", "", "A", "1楼", "102", "2", "X1_TWO", "X1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"above", "below"} {
+		if err := apply(mode, "1", "X1_TWO", "A", "1楼", "103", "", "X1_INSERT", "X1"); err != nil {
+			t.Fatal(err)
+		}
+		index := "1"
+		if mode == "below" {
+			index = "2"
+		}
+		saved, err := f.store.load()
+		if err != nil || len(saved[0].Slots) != 3 {
+			t.Fatal(err)
+		}
+		wb, err := f.store.open(saved[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := wb.export()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wb, err = mappedWorkbook("test.xlsx", data, saved[0].Mapping)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := 1
+		if mode == "above" {
+			original = 2
+		}
+		if len(wb.slots) != 3 || wb.slots[original].code != "X1_TWO" || wb.slots[original].room != "102" || wb.slots[3-original].code != "X1_INSERT" {
+			t.Fatal(wb.slots)
+		}
+		if err := apply("remove", index, "X1_INSERT"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := apply("save", "0", "", "B", "2楼", "201", "1", "X1_TWO", "X1"); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	if err := apply("save", "0", "", "B", "2楼", "201", "1", "X1_ONE", "X1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply("remove", "0", ""); err == nil {
+		t.Fatal("stale delete accepted")
+	}
+	if err := apply("remove", "1", "X1_TWO"); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply("remove", "0", "X1_ONE"); err == nil {
+		t.Fatal("removed last row")
+	}
+	tables, err := f.store.load()
+	if err != nil || len(tables) != 1 || len(tables[0].Slots) != 1 {
+		t.Fatal(err)
+	}
+	row := tables[0].Slots[0]
+	if row.Room != "201" || row.Code != "X1_ONE" || row.Building != "B" {
+		t.Fatal(row)
+	}
+}
+func TestFloorAssignment(t *testing.T) {
+	f := fixtureField(t)
+	b, e := makeRows("原表", nil, nil, [][]string{{"房间号", "设备编码"}, {"301", "X1_TEST"}, {"302", ""}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	w := workspaceSession{f: f, pending: b}
+	if e = w.apply(workspaceCommand{Action: "import", Floor: "3楼"}, payload{}); e != nil {
+		t.Fatal(e)
+	}
+	table := f.tables.Get()[0]
+	if table.Slots[1].Floor != "3楼" || b.slots[0].floor != "" {
+		t.Fatal(table)
+	}
+	if e = w.apply(workspaceCommand{Action: "floor", ID: "0", Old: table.ID, Floor: "东区"}, payload{}); e != nil {
+		t.Fatal(e)
+	}
+	saved, e := f.store.load()
+	if e != nil || saved[0].Slots[0].Floor != "东区" || saved[0].Slots[0].Code != "X1_TEST" || saved[0].Slots[1].Floor != "东区" {
+		t.Fatal(saved, e)
+	}
+}

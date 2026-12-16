@@ -2,8 +2,6 @@ package dev.mygo
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.graphics.BitmapFactory
-import android.util.Base64
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.*
@@ -11,12 +9,14 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.*
-import org.json.JSONArray
 import org.json.JSONObject
 
 // Only serve bundled resources. Native commands never go through a remote origin.
 internal class Workspace(private val host: ComponentActivity,private val cancelOperation:()->Unit, private val pauseOperation:(Boolean)->Unit) : DefaultLifecycleObserver {
     private val browser = WebView(host)
+    private val camera = WorkspaceCamera(host) { data ->
+        browser.evaluateJavascript("window.cameraEvent && window.cameraEvent("+JSONObject.quote(data.toString())+")", null)
+    }
     private var pending: PluginReply? = null
     private val origin = "https://workspace.invalid/"
     private val back = object: OnBackPressedCallback(true) {
@@ -33,6 +33,8 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
         val assets = args.getJSONObject("assets")
         browser.settings.apply {
             javaScriptEnabled = true
+            setSupportZoom(false)
+            builtInZoomControls = false
             allowFileAccess = false
             allowContentAccess = false
             blockNetworkLoads = true
@@ -56,13 +58,6 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
             }
         }
         browser.webChromeClient = object: WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                if(request.origin.toString()==origin && request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))) {
-                    PluginHost.requestPermissions(arrayOf(android.Manifest.permission.CAMERA)) { granted ->
-                        if(granted) request.grant(request.resources) else request.deny()
-                    }
-                } else request.deny()
-            }
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                 if(m.messageLevel()==ConsoleMessage.MessageLevel.ERROR) android.util.Log.e("Workspace","Script error at line "+m.lineNumber())
                 return true
@@ -76,25 +71,19 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
                     val reply = pending ?: return@runOnUiThread
                     val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return@runOnUiThread
                     pending = null
-                    if(obj.optString("action")=="native") dispose()
                     reply.success(obj)
                 }
             }
-            @JavascriptInterface fun decode(jpeg: String): String {
-                if(jpeg.length>1800000) return "[]"
-                return runCatching {
-                    val bytes = Base64.decode(jpeg,Base64.DEFAULT)
-                    val bitmap = BitmapFactory.decodeByteArray(bytes,0,bytes.size)
-                    val w=bitmap.width
-                    val h=bitmap.height
-                    val pixels=IntArray(w*h)
-                    bitmap.getPixels(pixels,0,w,0,0,w,h)
-                    bitmap.recycle()
-                    JSONArray(QrImageDecoder.decodeRgb(w,h,pixels).toList()).toString()
-                }.getOrDefault("[]")
+            @JavascriptInterface fun cameraControl(id: Int, op: String, x: Double, y: Double) {
+                host.runOnUiThread {
+                    if (!host.isDestroyed) camera.command(id, op, x, y)
+                }
             }
         },"Wanchun")
         val frame=FrameLayout(host)
+        browser.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        frame.setBackgroundColor(android.graphics.Color.rgb(16, 23, 38))
+        frame.addView(camera.view)
         frame.addView(browser)
         frame.setOnApplyWindowInsetsListener { v,i ->
             @Suppress("DEPRECATION")
@@ -121,6 +110,7 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
         dispose()
     }
     private fun dispose(){
+        camera.destroy()
         host.lifecycle.removeObserver(this)
         back.remove()
         val frame=browser.parent as? ViewGroup

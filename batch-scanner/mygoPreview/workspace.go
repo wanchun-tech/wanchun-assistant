@@ -23,11 +23,11 @@ var workspaceAssets embed.FS
 
 type payload = map[string]any
 type workspaceCommand struct {
-	Action, Name, ID, Code, Old, Raw, Mode, Note, State, Move string
-	Codes                                                     []string
-	Rows                                                      [][]string
-	Continuous, Sound, Voice, Mute, HideChecks, Retry         bool
-	Conc                                                      int
+	Action, Floor, Name, ID, Code, Old, Raw, Mode, Note, State, Move string
+	Codes                                                            []string
+	Rows                                                             [][]string
+	Continuous, Sound, Voice, Mute, HideChecks, Retry                bool
+	Conc                                                             int
 }
 type workspaceSession struct {
 	f       *field
@@ -67,9 +67,7 @@ func (w *workspaceSession) snapshot() payload {
 	s := f.site
 	sites := []payload{}
 	for _, v := range f.db.Sites {
-		if !v.Archived {
-			sites = append(sites, payload{"id": v.ID, "name": v.Name})
-		}
+		sites = append(sites, payload{"id": v.ID, "name": v.Name, "archived": v.Archived})
 	}
 	ver := appVersion()
 	build, _ := appBuildNumber(ver)
@@ -99,7 +97,7 @@ func (w *workspaceSession) register(c workspaceCommand) error {
 		}
 	}
 	if ti < 0 || tables[ti].Slots[si].Code != c.Old {
-		return errors.New("位置已变化，请重新打开台账")
+		return errors.New("位置已变化，请重新打开表格")
 	}
 	stamp := time.Now().UnixMilli()
 	if c.Mode == "undo" {
@@ -164,9 +162,58 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 	s := f.site
 	ctx := context.Background()
 	id := fmt.Sprint(operationSequence.Add(1))
+	floor := strings.TrimSpace(c.Floor)
+	if (c.Action == "floor" || c.Action == "import" && floor != "") && (floor == "" || len([]rune(floor)) > 40 || strings.ContainsAny(floor, "<>\"'&|\r\n")) {
+		return errors.New("请填写有效楼层")
+	}
 	switch c.Action {
+	case "floor":
+		tables := slices.Clone(f.tables.Get())
+		i := slices.IndexFunc(tables, func(t savedTable) bool { return t.ID == c.Old })
+		if i < 0 || fmt.Sprint(i) != c.ID {
+			return errors.New("表格已变更，请重新打开")
+		}
+		tables[i].Slots = slices.Clone(tables[i].Slots)
+		for j := range tables[i].Slots {
+			tables[i].Slots[j].Floor = floor
+		}
+		if err := f.store.save(tables); err != nil {
+			return err
+		}
+		f.tables.Set(tables)
+		return nil
 	case "reload":
 		return w.load()
+	case "manage":
+		db := *f.db
+		db.Sites = slices.Clone(db.Sites)
+		i := slices.IndexFunc(db.Sites, func(v site) bool { return v.ID == c.ID })
+		if i < 0 {
+			return errors.New("机构不存在")
+		}
+		switch c.Mode {
+		case "rename":
+			name := strings.TrimSpace(c.Name)
+			if name == "" {
+				return errors.New("请填写机构名称")
+			}
+			db.Sites[i].Name = name
+		case "archive":
+			if c.ID == s.ID {
+				return errors.New("请先切换到其他机构")
+			}
+			db.Sites[i].Archived = true
+		case "restore":
+			db.Sites[i].Archived = false
+		default:
+			return errors.New("未知操作")
+		}
+		if err := saveBook(f.root, &db); err != nil {
+			return err
+		}
+		f.db = &db
+		f.site = &db.Sites[slices.IndexFunc(db.Sites, func(v site) bool { return v.ID == db.Active })]
+		return nil
 	case "site":
 		if c.ID == "" {
 			name := strings.TrimSpace(c.Name)
@@ -268,6 +315,14 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		if book == nil {
 			return errors.New("请先选择表格")
 		}
+		if c.Action == "import" && floor != "" {
+			copyBook := *book
+			copyBook.slots = slices.Clone(book.slots)
+			for j := range copyBook.slots {
+				copyBook.slots[j].floor = floor
+			}
+			book = &copyBook
+		}
 		tables, e := f.store.add(f.tables.Get(), book)
 		if e != nil {
 			return e
@@ -275,6 +330,28 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		f.tables.Set(tables)
 		w.pending = nil
 		return nil
+	case "edit", "delete", "row", "insert":
+		return w.editTable(c)
+	case "exportHistory":
+		rows := [][]string{{"设备编码", "房间号", "结果", "说明", "WiFi", "时间"}}
+		for _, r := range f.records.Get() {
+			state := "失败"
+			if r.OK {
+				state = "成功"
+			} else if needsReview(r.Message) {
+				state = "待复查"
+			}
+			rows = append(rows, []string{r.Code, r.Label, state, r.Message, r.SSID, time.UnixMilli(r.Time).Format("2006-01-02 15:04")})
+		}
+		if len(rows) == 1 {
+			return errors.New("暂无配网记录")
+		}
+		book, err := makeRows("配网记录", nil, nil, rows)
+		if err != nil {
+			return err
+		}
+		_, err = saveWorkbook(book, false, false)
+		return err
 	case "export":
 		for i, t := range f.tables.Get() {
 			if fmt.Sprint(i) == c.ID {
@@ -343,9 +420,12 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		out["update"] = result
 		return e
 	case "wifi":
-		if e := devices.SaveSettings(ctx, devices.ProvisionRequest{Network: c.Name, Site: s.ID, ID: id, RetryOnce: c.Retry, Concurrency: max(1, min(5, c.Conc)), Batch: true}); e != nil {
-			return e
+		var result struct{ Names []string }
+		args := payload{"Site": s.ID, "id": id, "mode": c.Mode, "name": c.Name, "password": c.Code}
+		if err := mygo.Native("wanchun_preview_devices").Call(ctx, "wifi", args, &result); err != nil {
+			return err
 		}
+		out["names"] = result.Names
 		return w.history()
 	case "clear":
 		if e := devices.ClearHistory(ctx, s.ID); e != nil {
@@ -416,8 +496,127 @@ func streamWorkspaceProgress(ctx context.Context, id string) {
 	}
 }
 
-// One request at a time keeps native writes serialized. The legacy panel is
-// mounted only after the embedded view closes, so the two never own one table.
+func (w *workspaceSession) editTable(c workspaceCommand) error {
+	f := w.f
+	tables := f.tables.Get()
+	i := slices.IndexFunc(tables, func(t savedTable) bool { return t.ID == c.Old })
+	if i < 0 || fmt.Sprint(i) != c.ID {
+		return errors.New("表格已变化，请重新打开")
+	}
+	if c.Action == "delete" {
+		updated := slices.Delete(slices.Clone(tables), i, i+1)
+		if err := f.store.save(updated); err != nil {
+			return err
+		}
+		f.tables.Set(updated)
+		_ = os.Remove(filepath.Join(string(f.store), "sources", c.Old+".xlsx"))
+		return nil
+	}
+	insertAt := -1
+	if c.Action == "insert" || c.Action == "row" {
+		if (c.Action == "insert") != (c.Mode == "above" || c.Mode == "below") {
+			return errors.New("插行操作不匹配")
+		}
+		t := tables[i]
+		c.Name = t.Name
+		rows := make([][]string, 0, len(t.Slots)+1)
+		index := -1
+		for j, r := range t.Slots {
+			if fmt.Sprint(j) == c.State {
+				index = j
+			}
+			rows = append(rows, []string{r.Building, r.Floor, r.Room, r.Bed, r.Code, r.Model})
+		}
+		if c.Mode != "add" && (index < 0 || t.Slots[index].Code != c.Code) {
+			return errors.New("记录已变化，请重新打开")
+		}
+		if c.Mode == "remove" {
+			if len(rows) == 1 {
+				return errors.New("表格需保留一个位置，可清空编码或删除整表")
+			}
+			rows = slices.Delete(rows, index, index+1)
+		} else {
+			if len(c.Rows) != 1 || len(c.Rows[0]) != 6 {
+				return errors.New("记录格式有误")
+			}
+			r := c.Rows[0]
+			if len(r[4]) > 512 || strings.ContainsAny(r[4], "\t\n,，;；<>") {
+				return errors.New("设备编码无效")
+			}
+			switch c.Mode {
+			case "above", "below":
+				if c.Mode == "below" {
+					index++
+				}
+				insertAt = index
+				rows = slices.Insert(rows, index, r)
+			case "add":
+				rows = append(rows, r)
+			case "save":
+				rows[index] = r
+			default:
+				return errors.New("未知记录操作")
+			}
+		}
+		c.Rows = rows
+	}
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(c.Name), ".xlsx"))
+	if name == "" || len([]rune(name)) > 80 || strings.ContainsAny(name, "\\/:*?\"<>|\r\n") {
+		return errors.New("请输入有效表名")
+	}
+	if len(c.Rows) == 0 || len(c.Rows) > 20000 {
+		return errors.New("请确认位置数量")
+	}
+	seen := map[string]bool{}
+	for j, t := range tables {
+		if i != j {
+			for _, r := range t.Slots {
+				seen[normalizedCode(r.Code)] = true
+			}
+		}
+	}
+	for j, row := range c.Rows {
+		if len(row) != 6 || strings.TrimSpace(row[2]) == "" {
+			return fmt.Errorf("第 %d 个位置缺少房间号", j+1)
+		}
+		key := normalizedCode(row[4])
+		if key != "" && seen[key] {
+			return fmt.Errorf("第 %d 个位置的设备编码重复", j+1)
+		}
+		seen[key] = true
+	}
+	rows := append([][]string{{"楼栋", "楼层", "房间号", "床位号", "设备编码", "设备型号"}}, c.Rows...)
+	book, err := makeRows(name, nil, nil, rows)
+	if err != nil {
+		return err
+	}
+	if len(book.slots) != len(c.Rows) {
+		return errors.New("位置数量不一致，未保存")
+	}
+	if insertAt >= 0 {
+		if len(book.slots) != len(tables[i].Slots)+1 {
+			return errors.New("插入行数不符，原表未修改")
+		}
+		for j, old := range tables[i].Slots {
+			k := j
+			if j >= insertAt {
+				k++
+			}
+			v := book.slots[k]
+			if v.building != old.Building || v.floor != old.Floor || v.room != old.Room || v.bed != old.Bed || v.code != old.Code || v.device != old.Model {
+				return errors.New("插行会改变原记录，已取消保存")
+			}
+		}
+	}
+	updated, err := f.store.put(tables, book, i)
+	if err != nil {
+		return err
+	}
+	f.tables.Set(updated)
+	return nil
+}
+
+// One request at a time keeps native writes serialized.
 func serveWorkspace(root string) bool {
 	f := &field{root: root, tables: ui.NewSignalFunc([]savedTable(nil), nil), records: ui.NewSignalFunc([]devices.Record(nil), nil), rev: ui.NewSignal(0), status: ui.NewSignal(""), reopen: func(int) {}}
 	w := workspaceSession{f: f}
@@ -441,9 +640,7 @@ func serveWorkspace(root string) bool {
 		if c.Action == "closed" {
 			return false
 		}
-		if c.Action == "native" {
-			return true
-		}
+
 		out := payload{}
 		if e := w.apply(c, out); e != nil {
 			out["error"] = e.Error()

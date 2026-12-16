@@ -67,65 +67,6 @@ func appView(window func() *mygo.Window) {
 
 	fieldApp(window)
 }
-func panels(window func() *mygo.Window, f *field) {
-	const (
-		projects = iota
-		inventory
-		network
-		settings
-	)
-	selected := ui.NewSignal(projects)
-	var startCamera, scanNearby func()
-	networkFloor := ui.NewSignal("")
-	current := ui.NewSignal[*workbook](nil)
-	safe := ui.Current().SafeArea()
-	room := func() float32 { return tabPageBottom(safe.Get().Bottom) }
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Hidden(func() bool { return selected.Get() == projects }).Style(s.Padding(8, 16), s.Width(s.Fill)).Children(func() {
-			cardTitle(func() string {
-				f.rev.Get()
-				n := f.site.Name
-				if w := current.Get(); w != nil {
-					n += " · " + w.name
-				}
-				return n
-			})
-		})
-		tabPage(func() bool { return selected.Get() == projects }, room, func() {
-			f.window = window
-			f.visible = func() bool { return selected.Get() == projects }
-			f.projectPage(func() { selected.Set(inventory); startCamera() }, func(v string) {
-				if !f.radio.Get() {
-					networkFloor.Set(v)
-				}
-				selected.Set(network)
-			}, func() { selected.Set(settings) })
-		})
-		// Hidden keeps each panel's elements and lifecycle intact when switching.
-		inventoryVisible := func() bool { return selected.Get() == inventory }
-		tabPage(inventoryVisible, room, func() {
-			inventoryView(window, current, inventoryVisible, f, &startCamera)
-		})
-		networkVisible := func() bool { return selected.Get() == network }
-		tabPage(networkVisible, func() float32 { return room() + 76 }, func() {
-			deviceTools(func() []string {
-				var codes []string
-				if w := current.Get(); w != nil {
-					for _, slot := range w.slots {
-						codes = append(codes, slot.code)
-					}
-				}
-				return codes
-			}, networkVisible, f, &scanNearby, networkFloor)
-		})
-		tabPage(func() bool { return selected.Get() == settings }, room, func() {
-			settingsView()
-		})
-		networkDock(networkVisible, safe, f.radio, func() { scanNearby() })
-		bottomTabs(selected, safe, func() { selected.Set(inventory); startCamera() })
-	})
-}
-
 func tabPageBottom(inset float32) float32 {
 	// MyGo keeps the end of the scrolling content above the system inset.
 	if inset > keyboardInset {

@@ -109,6 +109,10 @@ func (root tableStore) open(table savedTable) (*workbook, error) {
 }
 
 func (root tableStore) add(tables []savedTable, w *workbook) ([]savedTable, error) {
+	return root.put(tables, w, -1)
+}
+
+func (root tableStore) put(tables []savedTable, w *workbook, index int) ([]savedTable, error) {
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return nil, err
@@ -129,10 +133,35 @@ func (root tableStore) add(tables []savedTable, w *workbook) ([]savedTable, erro
 	if err := writeAtomic(source, w.source); err != nil {
 		return nil, err
 	}
-	updated := append(slices.Clone(tables), table)
+	updated := slices.Clone(tables)
+	if index < 0 {
+		updated = append(updated, table)
+	} else {
+		previous := map[string]savedSlot{}
+		for _, r := range tables[index].Slots {
+			previous[normalizedCode(r.Code)] = r
+		}
+		for i, r := range table.Slots {
+			if r.Code == "" {
+				continue
+			}
+			old, ok := previous[normalizedCode(r.Code)]
+			if ok {
+				table.Slots[i].Raw = old.Raw
+				table.Slots[i].CreatedAt = old.CreatedAt
+			} else {
+				table.Slots[i].Raw = r.Code
+				table.Slots[i].CreatedAt = table.ImportedAt
+			}
+		}
+		updated[index] = table
+	}
 	if err := root.save(updated); err != nil {
 		_ = os.Remove(source)
 		return nil, err
+	}
+	if index >= 0 {
+		_ = os.Remove(filepath.Join(string(root), "sources", tables[index].ID+".xlsx"))
 	}
 	return updated, nil
 }

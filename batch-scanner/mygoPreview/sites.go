@@ -317,9 +317,7 @@ func (f *field) transfer(importing bool) {
 	}()
 }
 func fieldApp(window func() *mygo.Window) {
-	root := ui.NewSignal("")
 	msg := ui.NewSignal("正在读取项目")
-	gen := ui.NewSignal(0)
 	view := ui.Current()
 	loading := ui.NewSignal(false)
 	load := func() {
@@ -336,7 +334,7 @@ func fieldApp(window func() *mygo.Window) {
 				if err == nil && filepath.IsAbs(dir) {
 					view.Post(func() { msg.Set("正在打开工作台…") })
 					if serveWorkspace(dir) {
-						view.Post(func() { root.Set(dir); loading.Set(false) })
+						view.Post(func() { msg.Set("工作台未能启动，请重试。"); loading.Set(false) })
 					}
 					return
 				}
@@ -348,25 +346,8 @@ func fieldApp(window func() *mygo.Window) {
 		}()
 	}
 	load()
-	ui.Show(func() bool { return root.Get() == "" }, func() {
-		sectionCard("万椿设备调试助手", func() {
-			ui.Text(msg)
-			ui.Show(func() bool { return !loading.Get() }, func() { primaryAction("重新读取项目").OnClick(load) })
-		})
-	})
-	ui.For(func() []int {
-		if root.Get() == "" {
-			return nil
-		}
-		return []int{gen.Get()}
-	}, func(i int) int { return i }, func(i int) {
-		b, e := loadBook(root.Get())
-		if e != nil {
-			ui.Text(e.Error())
-			return
-		}
-		s := &b.Sites[slices.IndexFunc(b.Sites, func(s site) bool { return s.ID == b.Active })]
-		f := &field{scanTarget: ui.NewSignal(""), root: root.Get(), db: &b, site: s, store: tableStore(filepath.Join(siteRoot(root.Get(), s.ID), "offline_tables")), tables: ui.NewSignalFunc([]savedTable(nil), nil), records: ui.NewSignalFunc([]devices.Record(nil), nil), busy: ui.NewSignal(false), radio: ui.NewSignal(false), rev: ui.NewSignal(0), status: ui.NewSignal(""), refresh: func() { gen.Set(i + 1) }}
-		panels(window, f)
+	sectionCard("万椿设备调试助手", func() {
+		ui.Text(msg)
+		ui.Show(func() bool { return !loading.Get() }, func() { primaryAction("重新读取项目").OnClick(load) })
 	})
 }

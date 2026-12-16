@@ -3,17 +3,12 @@ package dev.mygo
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.text.InputType
-import android.view.View
-import android.widget.EditText
-import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,7 +30,6 @@ class WanchunPreviewDevices : MyGoPlugin {
         val progress = linkedMapOf<String, JSONObject>()
         var paused=false
         var job: Job? = null
-        var dialog: AlertDialog? = null
         var lifecycle: LifecycleEventObserver? = null
         var locationRequest: ActivityResultLauncher<Array<String>>? = null
     }
@@ -134,7 +128,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             reply.failure(PluginFailure("Cancelled", "已取消"))
             return
         }
-        if (method != "scan" && method != "provision" && method != "saveSettings") {
+        if (method != "scan" && method != "provision" && method != "wifi") {
             reply.failure(PluginFailure("NoMethod", "不支持此设备操作"))
             return
         }
@@ -163,11 +157,11 @@ class WanchunPreviewDevices : MyGoPlugin {
             return
         }
 
-        if (method == "saveSettings") {
+        if (method == "wifi") {
             try {
-                prompt(operation, args, saveOnly = true)
-            } catch (_: RuntimeException) {
-                fail(operation, "SettingsUnavailable", "无法打开配网设置")
+                wifi(operation, args)
+            } catch (_: Exception) {
+                fail(operation, "WifiFailed", "无法更新网络设置")
             }
             return
         }
@@ -185,9 +179,9 @@ class WanchunPreviewDevices : MyGoPlugin {
                     return@requestPermissions
                 }
                 try {
-                    prompt(operation, args)
+                    startBatch(operation, args)
                 } catch (_: Exception) {
-                    fail(operation, "Unavailable", "无法打开配网确认")
+                    fail(operation, "Unavailable", "无法启动配网")
                 }
             }
         } catch (_: IllegalStateException) {
@@ -274,129 +268,62 @@ class WanchunPreviewDevices : MyGoPlugin {
         })
     }
 
-    private fun prompt(operation: Operation, args: JSONObject, saveOnly: Boolean = false) {
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun wifi(op: Operation, args: JSONObject) {
+        val mode = args.getString("mode")
+        val activity = op.activity
+        if (mode == "current" || mode == "nearby") {
+            requestPreciseLocation(op, "wifi", { fine, _ ->
+                try {
+                    require(fine)
+                    val names = if (mode == "current") listOfNotNull(currentSSID(activity))
+                    else activity.applicationContext.getSystemService(WifiManager::class.java)
+                        ?.scanResults.orEmpty().filter { it.frequency in 2400..2500 }
+                        .sortedByDescending { it.level }.map { it.SSID }.filter { it.isNotBlank() }.distinct()
+                    if (release(op)) op.reply.success(JSONObject().put("names", JSONArray(names)))
+                } catch (_: Exception) {
+                    fail(op, "PermissionDenied", "请打开定位并允许精确位置权限")
+                }
+            }, { fail(op, "Unavailable", "无法申请定位权限") })
+            return
+        }
+        val store = ProvisionStore(activity, args.getString("Site"))
+        val name = args.getString("name")
+        require(name.isNotBlank() && name.toByteArray().size <= 32)
+        val settings = store.settings()
+        if (mode == "forget") store.forget(name) else {
+            val secret = when (mode) {
+                "reuse" -> if (store.networks().has(name)) store.networks().getString(name) else {
+                    require(settings.optString("ssid") == name)
+                    settings.getString("password")
+                }
+                "open" -> ""
+                "save" -> args.getString("password").also { require(it.isNotEmpty()) }
+                else -> error("mode")
+            }
+            store.saveSettings(name, secret, settings.optInt("concurrency", 3), settings.optBoolean("retryOnce", true))
+        }
+        if (release(op)) op.reply.success(JSONObject())
+    }
+
+    private fun startBatch(operation: Operation, args: JSONObject) {
         val array = args.optJSONArray("addresses") ?: JSONArray()
         val addresses = (0 until array.length()).map { array.optString(it) }.distinct()
-        if (!saveOnly && (addresses.isEmpty() || addresses.any { it !in discovered || !BluetoothAdapter.checkBluetoothAddress(it) })) {
+        if (addresses.isEmpty() || addresses.any { it !in discovered || !BluetoothAdapter.checkBluetoothAddress(it) }) {
             fail(operation, "NotFound", "只允许给本次扫描到的设备配网，请重新扫描")
             return
         }
-        val activity = operation.activity
-        val store = ProvisionStore(activity,args.optString("Site","legacy"))
+        val store = ProvisionStore(operation.activity, args.optString("Site", "legacy"))
+        store.history()
         val settings = store.settings()
-        if (!saveOnly) store.history() // Surface damaged history before starting connections.
-        val chosen = args.optString("network")
-        val ssid = EditText(activity).apply {
-            hint = "Wi-Fi 名称"
-            isSingleLine = true
-            setText(chosen.ifBlank { settings.optString("ssid") })
-        }
-        val password = EditText(activity).apply {
-            hint = "Wi-Fi 密码（开放网络可留空）"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            isSingleLine = true
-            setText(if(chosen.isBlank()) settings.optString("password") else store.networks().optString(chosen))
-        }
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, 0, padding, 0)
-            addView(ssid)
-            addView(password)
-            addView(android.widget.Button(activity).apply {
-                text="附近的 2.4 GHz 网络"
-                setOnClickListener {
-                    requestPreciseLocation(operation,"wifi",{ fine,_ ->
-                        val names=if(fine) runCatching {
-                            @Suppress("DEPRECATION")
-                            activity.applicationContext.getSystemService(WifiManager::class.java).scanResults
-                                .filter { it.frequency in 2400..2500 }.map { it.SSID }.filter { it.isNotBlank() }.distinct().sorted()
-                        }.getOrDefault(emptyList()) else emptyList()
-                        if(names.isEmpty()) ssid.error="系统暂无附近网络，请开启定位或手动填写"
-                        else AlertDialog.Builder(activity).setItems(names.toTypedArray()) { _, i ->
-                            ssid.setText(names[i]);password.setText(store.networks().optString(names[i]))
-                        }.show()
-                    },{ssid.error="无法申请定位权限"})
-                }
-            })
-            val networks=store.networks()
-            val options=networks.keys().asSequence().toList().sorted().toTypedArray()
-            addView(android.widget.Button(activity).apply {
-                text="选择已存网络（保存后设为默认）"
-                setOnClickListener {
-                    AlertDialog.Builder(activity).setItems(options) { _, i ->
-                        ssid.setText(options[i])
-                        password.setText(networks.optString(options[i]))
-                    }.show()
-                }
-            })
-            if(saveOnly) addView(android.widget.Button(activity).apply {
-                text="移除已存网络"
-                setOnClickListener {
-                    AlertDialog.Builder(activity).setTitle("选择要移除的网络").setItems(options) { _, i ->
-                        runCatching { store.forget(options[i]) }.onSuccess {
-                            if(release(operation)) operation.reply.success(null)
-                        }.onFailure { ssid.error="未能删除网络" }
-                    }.show()
-                }
-            })
-        }
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle(if (saveOnly) "Wi-Fi 设置" else if (addresses.size == 1) "单台 Wi-Fi 配网" else "给 ${addresses.size} 台设备配网")
-            .setView(android.widget.ScrollView(activity).apply { addView(content) })
-            .setNegativeButton("取消", null)
-            .setNeutralButton("读取当前 Wi-Fi", null)
-            .setPositiveButton(if (saveOnly) "保存设置" else "开始", null)
-            .create()
-        operation.dialog = dialog
-        dialog.setOnDismissListener {
-            password.text.clear()
-            operation.dialog = null
-            if (operation.job == null) fail(operation, "Cancelled", "已取消")
-        }
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            requestPreciseLocation(operation, "wifi", { fineGranted, _ ->
-                val connected = if (fineGranted) currentSSID(activity) else null
-                when {
-                    !fineGranted -> ssid.error = "读取 Wi-Fi 名称需要精确定位，也可手动输入"
-                    connected == null -> ssid.error = "无法读取当前 Wi-Fi，请确认 Wi-Fi 已连接且系统定位已开启，也可手动输入"
-                    connected != ssid.text.toString() -> {
-                        ssid.setText(connected)
-                        password.text.clear()
-                    }
-                }
-            }, { ssid.error = "无法申请定位权限，请手动输入 Wi-Fi 名称" })
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val network = ssid.text.toString()
-            if (!saveOnly && network.isBlank()) {
-                ssid.error = "请输入 Wi-Fi 名称"
-                return@setOnClickListener
-            }
-            val secret = password.text.toString()
-            val concurrency = args.optInt("concurrency", 1).coerceIn(1, 5)
-            val retry = args.optBoolean("retryOnce")
-            val saveBatchOptions = saveOnly || args.optBoolean("batch")
-            try {
-                val previousConcurrency = settings.optInt("concurrency", 5)
-                val previousRetry = settings.optBoolean("retryOnce", true)
-                store.saveSettings(network, secret, if (saveBatchOptions) concurrency else previousConcurrency,
-                    if (saveBatchOptions) retry else previousRetry)
-            } catch (_: Exception) {
-                ssid.error = "无法保存配网设置"
-                return@setOnClickListener
-            }
-            password.text.clear()
-            if (saveOnly) {
-                if (release(operation)) operation.reply.success(null)
-                return@setOnClickListener
-            }
-            val labels = args.optJSONObject("labels") ?: JSONObject()
-            run(operation) { provision(operation, addresses, network, secret, retry, concurrency, labels, store) }
-            dialog.dismiss()
-        }
+        val network = settings.optString("ssid")
+        require(network.isNotBlank())
+        val secret = settings.optString("password")
+        val retry = args.optBoolean("retryOnce")
+        val concurrency = args.optInt("concurrency", 1).coerceIn(1, 5)
+        val labels = args.optJSONObject("labels") ?: JSONObject()
+        run(operation) { provision(operation, addresses, network, secret, retry, concurrency, labels, store) }
     }
 
     @Suppress("DEPRECATION")
@@ -500,7 +427,6 @@ class WanchunPreviewDevices : MyGoPlugin {
         operation.locationRequest?.unregister()
         operation.locationRequest = null
         operation.lifecycle?.let { (operation.activity as? LifecycleOwner)?.lifecycle?.removeObserver(it) }
-        operation.dialog?.dismiss()
         return true
     }
 }
