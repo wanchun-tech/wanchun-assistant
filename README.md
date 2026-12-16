@@ -1,6 +1,6 @@
 # 万椿设备调试助手
 
-当前版本 0.9.4（构建号 904）
+当前版本 0.9.5（构建号 905）
 
 [下载正式版 APK / Download signed APK](https://github.com/wanchun-tech/wanchun-assistant/releases/latest/download/wanchun-assistant-mygo-arm64-v8a.apk) · Android 8+ · ARM64
 
