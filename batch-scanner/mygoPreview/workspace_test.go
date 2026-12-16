@@ -40,7 +40,7 @@ func TestWorkspacePersistence(t *testing.T) {
 		t.Fatal(e)
 	}
 	tables, e = f.store.load()
-	if e != nil || tables[0].Slots[1].Code != "" {
+	if e != nil || tables[0].Slots[0].Code != "X1_TEST" || tables[0].Slots[1].Code != "" {
 		t.Fatal(e, tables)
 	}
 }
@@ -227,5 +227,23 @@ func TestFloorAssignment(t *testing.T) {
 	saved, e := f.store.load()
 	if e != nil || saved[0].Slots[0].Floor != "东区" || saved[0].Slots[0].Code != "X1_TEST" || saved[0].Slots[1].Floor != "东区" {
 		t.Fatal(saved, e)
+	}
+}
+
+func TestFreshRegistration(t *testing.T) {
+	f := fixtureField(t)
+	w := workspaceSession{f: f}
+	if e := w.apply(workspaceCommand{Action: "create", Name: "test", Rows: [][]string{{"6楼", "601", "", "", "X1"}}}, payload{}); e != nil {
+		t.Fatal(e)
+	}
+	f.records.Set([]devices.Record{{Code: "X1_B", OK: true, Time: 1}})
+	if e := w.register(workspaceCommand{ID: "0-0", Code: "X1_B"}); e != nil {
+		t.Fatal(e)
+	}
+	if f.results()["X1_B"] != "" {
+		t.Fatal("stale success")
+	}
+	if !reservedFloor("ALL") || cleanFloor("6") != "6楼" || cleanFloor("6F") != "6楼" {
+		t.Fatal("floor")
 	}
 }

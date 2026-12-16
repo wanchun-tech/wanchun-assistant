@@ -121,7 +121,7 @@ func (f *field) spots() map[string]location {
 				continue
 			}
 			l := location{s.Floor, s.Room, s.Bed, model(k), s.Building}
-			if old, ok := m[k]; ok && old != l {
+			if _, ok := m[k]; ok {
 				l.kind = "位置冲突"
 			}
 			m[k] = l
@@ -139,9 +139,18 @@ func model(code string) string {
 func (f *field) results() map[string]string {
 	f.rev.Get()
 	m := map[string]string{}
+	since := map[string]int64{}
+	for _, t := range f.tables.Get() {
+		for _, r := range t.Slots {
+			if r.Since > 0 {
+				k := normalizedCode(r.Code)
+				since[k] = max(since[k], r.Since)
+			}
+		}
+	}
 	for _, r := range f.records.Get() {
 		k := normalizedCode(r.Code)
-		if m[k] != "" || (f.site.Reset[k] > 0 && r.Time <= f.site.Reset[k]) {
+		if (since[k] > 0 && r.Time < since[k]) || m[k] != "" || (f.site.Reset[k] > 0 && r.Time <= f.site.Reset[k]) {
 			continue
 		}
 		m[k] = "失败"
@@ -191,10 +200,17 @@ type bundle struct {
 	Tables  []savedTable
 	Sources map[string][]byte
 	History []devices.Record
+	Latest  map[string]devices.Record `json:",omitempty"`
 }
 
-func (f *field) pack() ([]byte, error) {
-	b := bundle{1, *f.site, f.tables.Get(), map[string][]byte{}, f.records.Get()}
+func (f *field) pack() ([]byte, error) { return f.packHistory(f.records.Get()) }
+func (f *field) packHistory(history []devices.Record) ([]byte, error) {
+	b := bundle{1, *f.site, f.tables.Get(), map[string][]byte{}, history, map[string]devices.Record{}}
+	for _, r := range f.records.Get() {
+		if _, ok := b.Latest[r.Code]; !ok {
+			b.Latest[r.Code] = r
+		}
+	}
 	total := 0
 	for _, t := range b.Tables {
 		data, e := os.ReadFile(filepath.Join(string(f.store), "sources", t.ID+".xlsx"))
@@ -247,6 +263,12 @@ func unpack(root string, v []byte) (site, error) {
 	}
 	if e := st.save(b.Tables); e != nil {
 		return site{}, e
+	}
+	if len(b.Latest) > 0 {
+		data, _ := json.Marshal(b.Latest)
+		if e := writeAtomic(filepath.Join(base, "provision", "latest.json"), data); e != nil {
+			return site{}, e
+		}
 	}
 	if len(b.History) > 0 {
 		h, _ := json.Marshal(b.History)

@@ -25,6 +25,7 @@ type Device struct {
 type ProvisionRequest struct {
 	Network     string `json:"network,omitempty"`
 	Site        string
+	TableCodes  map[string]string `json:"tableCodes,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Batch       bool              `json:"batch,omitempty"`
 	ID          string            `json:"id"`
@@ -55,6 +56,7 @@ type ProvisionData struct {
 	SSID        string   `json:"ssid"`
 	Concurrency int      `json:"concurrency"`
 	RetryOnce   bool     `json:"retryOnce"`
+	Latest      []Record `json:"latest"`
 	History     []Record `json:"history"`
 }
 

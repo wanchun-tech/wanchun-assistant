@@ -28,6 +28,7 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
     private var analysis: ImageAnalysis? = null
     private var session = 0
     private var focusId = 0
+    private var pendingTap: Pair<Float,Float>? = null
     private var lastFrame = 0L
     private val scanner = lazy { labelScanner() }
     private val reader by scanner
@@ -39,6 +40,7 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
     fun stop() {
         session = 0
         focusId++
+        pendingTap = null
         analysis?.clearAnalyzer()
         camera?.cameraControl?.enableTorch(false)
         if (preview != null) provider?.unbind(*listOfNotNull(preview, analysis).toTypedArray())
@@ -71,7 +73,11 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
         }
         if (id != session) return
         if (op == "stop") { stop(); return }
-        val cam = camera ?: return
+        val cam = camera
+        if (cam == null) {
+            if (op == "focus") pendingTap = x.toFloat() to y.toFloat()
+            return
+        }
         when (op) {
             "focus" -> focus(cam, x.toFloat(), y.toFloat())
             "zoom" -> cam.cameraControl.setZoomRatio(x.toFloat().coerceIn(1f, cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f))
@@ -87,6 +93,11 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
 
     @Suppress("DEPRECATION")
     private fun start(id: Int) {
+        if (session != id) return
+        if (view.isLayoutRequested || view.width == 0 || view.height == 0) {
+            view.postOnAnimation { start(id) }
+            return
+        }
         val future = ProcessCameraProvider.getInstance(host)
         future.addListener({
             if (session != id) return@addListener
@@ -105,26 +116,61 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
                 val cam = p.bindToLifecycle(host, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
                 camera = cam
                 send("maxZoom", cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f)
-                val initial = focusId
-                view.postDelayed({ if (camera === cam && focusId == initial) focus(cam, .5f, .5f) }, 650)
+                pendingTap?.let { (x,y) -> focus(cam,x,y) }
+                pendingTap = null
+                // Keep CameraX continuous AF active until the user requests a point.
             }.onFailure { send("error", true) }
         }, main)
     }
 
     private fun focus(cam: Camera, x: Float, y: Float) {
-        val point = view.meteringPointFactory.createPoint(view.width*x, view.height*y, .16f)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(2, TimeUnit.SECONDS).build()
         val token = ++focusId
-        val af = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF).build()
-        if (!cam.cameraInfo.isFocusMeteringSupported(af)) { send("focus", "unsupported"); return }
-        val future = cam.cameraControl.startFocusAndMetering(action)
-        future.addListener({
-            if (cam === camera && focusId == token) {
-                val ok = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
-                send("focus", if (ok) "ok" else "retry")
+        val started = SystemClock.elapsedRealtime()
+        fun current() = camera === cam && token == focusId
+        fun finish(status: String) {
+            if (!current()) return
+            focusId++
+            send("focus", status)
+        }
+        fun attempt(retry: Boolean) {
+            if (!current()) return
+            val elapsed = SystemClock.elapsedRealtime() - started
+            if (view.previewStreamState.value != PreviewView.StreamState.STREAMING && elapsed < 1500) {
+                view.postDelayed({ attempt(retry) }, 80)
+                return
             }
-        }, main)
+            val point = view.meteringPointFactory.createPoint(
+                view.width * x.coerceIn(.01f,.99f), view.height * y.coerceIn(.01f,.99f),
+                if (retry) .22f else .12f)
+            val af = FocusMeteringAction.FLAG_AF
+            val afOnly = FocusMeteringAction.Builder(point, af).build()
+            if (!cam.cameraInfo.isFocusMeteringSupported(afOnly)) {
+                finish("unsupported")
+                return
+            }
+            val flags = if (retry) af else af or FocusMeteringAction.FLAG_AE
+            val action = FocusMeteringAction.Builder(point, flags)
+                .setAutoCancelDuration(4, TimeUnit.SECONDS).build()
+            val future = cam.cameraControl.startFocusAndMetering(action)
+            future.addListener({
+                if (current()) {
+                    if (runCatching { future.get().isFocusSuccessful }.getOrDefault(false)) {
+                        finish("ok")
+                    } else if (!retry) {
+                        cam.cameraControl.cancelFocusAndMetering()
+                        view.postDelayed({ attempt(true) }, 160)
+                    } else finish("retry")
+                }
+            }, main)
+        }
+        cam.cameraControl.cancelFocusAndMetering()
+        view.postDelayed({ attempt(false) }, 90)
+        view.postDelayed({
+            if (current()) {
+                finish("retry")
+                cam.cameraControl.cancelFocusAndMetering()
+            }
+        }, 6000)
     }
 
     @androidx.annotation.OptIn(ExperimentalGetImage::class)
@@ -138,7 +184,13 @@ internal class WorkspaceCamera(private val host: ComponentActivity, private val 
             reader.process(input).addOnCompleteListener(main) { task ->
                 try {
                     if (session == id && task.isSuccessful) {
-                        val texts = task.result.mapNotNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+                        val rotated = input.rotationDegrees % 180 != 0
+                        val cx = (if (rotated) input.height else input.width) / 2.0
+                        val cy = (if (rotated) input.width else input.height) / 2.0
+                        val texts = task.result.sortedBy { code ->
+                            val box = code.boundingBox
+                            if (box == null) Double.MAX_VALUE else kotlin.math.hypot(box.exactCenterX() - cx, box.exactCenterY() - cy)
+                        }.mapNotNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }.distinct()
                         send("codes", JSONArray(texts))
                     }
                 } finally { frame.close() }

@@ -13,6 +13,21 @@ import org.json.JSONObject
 
 // Only serve bundled resources. Native commands never go through a remote origin.
 internal class Workspace(private val host: ComponentActivity,private val cancelOperation:()->Unit, private val pauseOperation:(Boolean)->Unit) : DefaultLifecycleObserver {
+    private val frame=FrameLayout(host)
+    private val prefs=host.getSharedPreferences("workspace_ui",0)
+    private var darkTheme=prefs.getBoolean("dark",false)
+    private var scanning=false
+    @Suppress("DEPRECATION")
+    private fun updateBars(){
+        val light=!darkTheme && !scanning
+        val color=android.graphics.Color.parseColor(if(scanning) "#101726" else if(darkTheme) "#0C121D" else "#F4F6FA")
+        frame.setBackgroundColor(color)
+        host.window.statusBarColor=color
+        host.window.navigationBarColor=color
+        val bars=androidx.core.view.WindowCompat.getInsetsController(host.window,frame)
+        bars.isAppearanceLightStatusBars=light
+        bars.isAppearanceLightNavigationBars=light
+    }
     private val browser = WebView(host)
     private val camera = WorkspaceCamera(host) { data ->
         browser.evaluateJavascript("window.cameraEvent && window.cameraEvent("+JSONObject.quote(data.toString())+")", null)
@@ -64,6 +79,24 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
             }
         }
         browser.addJavascriptInterface(object {
+            @JavascriptInterface fun diagnose():String {
+                val bluetooth=runCatching { host.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter?.isEnabled }.getOrNull()
+                val wifi=runCatching { host.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).isWifiEnabled }.getOrNull()
+                val location=runCatching { android.provider.Settings.Secure.getInt(host.contentResolver,"location_mode")!=0 }.getOrNull()
+                val cameraAllowed=host.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED
+                fun state(v:Boolean?)=when(v){true->"开启";false->"关闭";else->"不可用或未授权"}
+                return "蓝牙 "+state(bluetooth)+" · Wi-Fi "+state(wifi)+" · 定位 "+state(location)+" · 相机权限 "+state(cameraAllowed)
+            }
+            @JavascriptInterface fun bars(dark:Boolean,scan:Boolean){
+                host.runOnUiThread{
+                    if(!host.isDestroyed){
+                        if(darkTheme!=dark)prefs.edit().putBoolean("dark",dark).apply()
+                        darkTheme=dark
+                        scanning=scan
+                        updateBars()
+                    }
+                }
+            }
             @JavascriptInterface fun pause(value:Boolean){host.runOnUiThread{pauseOperation(value)}}
             @JavascriptInterface fun cancel(){host.runOnUiThread{cancelOperation()}}
             @JavascriptInterface fun post(payload: String) {
@@ -80,9 +113,9 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
                 }
             }
         },"Wanchun")
-        val frame=FrameLayout(host)
+        updateBars()
         browser.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        frame.setBackgroundColor(android.graphics.Color.rgb(16, 23, 38))
+        updateBars()
         frame.addView(camera.view)
         frame.addView(browser)
         frame.setOnApplyWindowInsetsListener { v,i ->
@@ -104,7 +137,7 @@ internal class Workspace(private val host: ComponentActivity,private val cancelO
         browser.evaluateJavascript("window.receiveNative("+JSONObject.quote(data.toString())+")",null)
     }
     override fun onPause(owner: LifecycleOwner) { browser.onPause() }
-    override fun onResume(owner: LifecycleOwner) { browser.onResume() }
+    override fun onResume(owner: LifecycleOwner) { browser.onResume(); updateBars() }
     override fun onDestroy(owner: LifecycleOwner) {
         pending?.success(JSONObject().put("action","closed"))
         dispose()

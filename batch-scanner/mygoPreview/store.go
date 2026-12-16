@@ -16,6 +16,7 @@ import (
 
 // Keep the Rust and Kotlin index and immutable source format.
 type savedSlot struct {
+	Since                  int64 `json:"since,omitempty"`
 	Building, Floor, Model string
 	Sheet                  string `json:"sheet"`
 	Row                    int    `json:"row"`
@@ -28,14 +29,16 @@ type savedSlot struct {
 }
 
 type savedTable struct {
-	Mapping    mapping
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	Sheet      string      `json:"sheetName"`
-	SheetPath  string      `json:"sheetPath"`
-	HasBeds    bool        `json:"hasBeds"`
-	ImportedAt int64       `json:"importedAt"`
-	Slots      []savedSlot `json:"slots"`
+	ArchiveReason string `json:"archiveReason,omitempty"`
+	ArchivedAt    int64  `json:"archivedAt,omitempty"`
+	Mapping       mapping
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Sheet         string      `json:"sheetName"`
+	SheetPath     string      `json:"sheetPath"`
+	HasBeds       bool        `json:"hasBeds"`
+	ImportedAt    int64       `json:"importedAt"`
+	Slots         []savedSlot `json:"slots"`
 }
 
 type tableStore string
@@ -137,19 +140,24 @@ func (root tableStore) put(tables []savedTable, w *workbook, index int) ([]saved
 	if index < 0 {
 		updated = append(updated, table)
 	} else {
-		previous := map[string]savedSlot{}
+		previous := map[string][]savedSlot{}
 		for _, r := range tables[index].Slots {
-			previous[normalizedCode(r.Code)] = r
+			k := normalizedCode(r.Code)
+			previous[k] = append(previous[k], r)
 		}
 		for i, r := range table.Slots {
 			if r.Code == "" {
 				continue
 			}
-			old, ok := previous[normalizedCode(r.Code)]
-			if ok {
+			k := normalizedCode(r.Code)
+			if list := previous[k]; len(list) > 0 {
+				old := list[0]
+				previous[k] = list[1:]
+				table.Slots[i].Since = old.Since
 				table.Slots[i].Raw = old.Raw
 				table.Slots[i].CreatedAt = old.CreatedAt
 			} else {
+				table.Slots[i].Since = table.ImportedAt
 				table.Slots[i].Raw = r.Code
 				table.Slots[i].CreatedAt = table.ImportedAt
 			}
@@ -160,7 +168,7 @@ func (root tableStore) put(tables []savedTable, w *workbook, index int) ([]saved
 		_ = os.Remove(source)
 		return nil, err
 	}
-	if index >= 0 {
+	if index >= 0 && !root.archived(tables[index].ID) {
 		_ = os.Remove(filepath.Join(string(root), "sources", tables[index].ID+".xlsx"))
 	}
 	return updated, nil
@@ -202,6 +210,7 @@ func updateSlot(tables []savedTable, tableIndex, slotIndex int, code, raw string
 	table := &updated[tableIndex]
 	table.Slots = slices.Clone(table.Slots)
 	slot := &table.Slots[slotIndex]
+	slot.Since = 0
 	slot.Code, slot.Raw, slot.CreatedAt = code, raw, timestamp
 	return updated
 }

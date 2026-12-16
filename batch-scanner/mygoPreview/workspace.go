@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -30,10 +31,13 @@ type workspaceCommand struct {
 	Conc                                                             int
 }
 type workspaceSession struct {
-	f       *field
-	prefs   devices.ProvisionData
-	found   map[string]string
-	pending *workbook
+	f             *field
+	prefs         devices.ProvisionData
+	scanTime      time.Time
+	before, after []savedTable
+	undoID        string
+	nearby        map[string]string
+	pending       *workbook
 }
 
 func (w *workspaceSession) load() error {
@@ -50,7 +54,9 @@ func (w *workspaceSession) load() error {
 		return e
 	}
 	f.tables.Set(tables)
-	w.found = nil
+	w.nearby = nil
+	w.before = nil
+	w.after = nil
 	w.pending = nil
 	return w.history()
 }
@@ -58,7 +64,10 @@ func (w *workspaceSession) history() error {
 	data, e := devices.ReadProvisionData(context.Background(), w.f.site.ID)
 	if e == nil {
 		w.prefs = data
-		w.f.records.Set(data.History)
+		if data.Latest == nil {
+			data.Latest = data.History
+		}
+		w.f.records.Set(data.Latest)
 	}
 	return e
 }
@@ -71,7 +80,7 @@ func (w *workspaceSession) snapshot() payload {
 	}
 	ver := appVersion()
 	build, _ := appBuildNumber(ver)
-	return payload{"name": s.Name, "id": s.ID, "sites": sites, "tables": f.tables.Get(), "checks": s.Checks, "issues": s.Issues, "history": f.records.Get(), "results": f.results(), "log": s.Log, "version": ver, "build": build, "networks": w.prefs.Networks, "wifi": w.prefs.SSID,
+	return payload{"name": s.Name, "id": s.ID, "sites": sites, "tables": f.tables.Get(), "checks": s.Checks, "issues": s.Issues, "trash": f.binSummary(), "history": w.prefs.History, "results": f.results(), "log": s.Log, "version": ver, "build": build, "networks": w.prefs.Networks, "wifi": w.prefs.SSID,
 		"set": payload{"continuous": s.Continuous, "voice": s.Voice, "sound": s.Sound, "mute": s.MuteVibration, "hideChecks": s.HideChecks, "conc": max(1, min(5, w.prefs.Concurrency)), "retry": w.prefs.RetryOnce}}
 }
 func (w *workspaceSession) register(c workspaceCommand) error {
@@ -99,12 +108,22 @@ func (w *workspaceSession) register(c workspaceCommand) error {
 	if ti < 0 || tables[ti].Slots[si].Code != c.Old {
 		return errors.New("位置已变化，请重新打开表格")
 	}
+	if c.Move != "" && mi < 0 {
+		return errors.New("原位置已变化，请重新扫码")
+	}
+	before := tables
 	stamp := time.Now().UnixMilli()
 	if c.Mode == "undo" {
-		if lastRegistration(tables[ti]) != si || code != "" {
-			return errors.New("只能撤销最近一次登记")
+		if w.undoID != c.ID || code != "" || !reflect.DeepEqual(w.after, tables) {
+			return errors.New("记录已变化，不能撤销")
 		}
-		stamp = 0
+		if err := f.store.save(w.before); err != nil {
+			return err
+		}
+		f.tables.Set(w.before)
+		w.before = nil
+		w.after = nil
+		return nil
 	} else if c.Old != "" {
 		return errors.New("该位置已登记")
 	}
@@ -112,9 +131,14 @@ func (w *workspaceSession) register(c workspaceCommand) error {
 		tables = updateSlot(tables, mi, mj, "", "", 0)
 	}
 	tables = updateSlot(tables, ti, si, code, registrationRaw(code, c.Raw), stamp)
+	tables[ti].Slots[si].Since = stamp
+	if mi >= 0 {
+		tables[ti].Slots[si].Since = before[mi].Slots[mj].Since
+	}
 	if err := f.store.save(tables); err != nil {
 		return err
 	}
+	w.before, w.after, w.undoID = before, tables, c.ID
 	f.tables.Set(tables)
 	return nil
 }
@@ -147,7 +171,7 @@ func (w *workspaceSession) transfer(importing bool) error {
 		f.db.Active = site.ID
 		return saveBook(f.root, f.db)
 	}
-	data, e := f.pack()
+	data, e := f.packHistory(w.prefs.History)
 	if e != nil {
 		return e
 	}
@@ -162,8 +186,8 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 	s := f.site
 	ctx := context.Background()
 	id := fmt.Sprint(operationSequence.Add(1))
-	floor := strings.TrimSpace(c.Floor)
-	if (c.Action == "floor" || c.Action == "import" && floor != "") && (floor == "" || len([]rune(floor)) > 40 || strings.ContainsAny(floor, "<>\"'&|\r\n")) {
+	floor := cleanFloor(c.Floor)
+	if (c.Action == "floor" || c.Action == "import" && floor != "") && (reservedFloor(floor) || len([]rune(floor)) > 40 || strings.ContainsAny(floor, "<>\"'&|\r\n")) {
 		return errors.New("请填写有效楼层")
 	}
 	switch c.Action {
@@ -330,11 +354,13 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		f.tables.Set(tables)
 		w.pending = nil
 		return nil
+	case "tables":
+		return f.manage(c)
 	case "edit", "delete", "row", "insert":
 		return w.editTable(c)
 	case "exportHistory":
 		rows := [][]string{{"设备编码", "房间号", "结果", "说明", "WiFi", "时间"}}
-		for _, r := range f.records.Get() {
+		for _, r := range w.prefs.History {
 			state := "失败"
 			if r.OK {
 				state = "成功"
@@ -358,6 +384,18 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 				book, e := f.store.open(t)
 				if e != nil {
 					return e
+				}
+				if book.detected.Floor > 0 {
+					target := *book
+					target.slots = slices.Clone(book.slots)
+					for j, r := range t.Slots {
+						target.slots[j].floor = r.Floor
+					}
+					if patched := preserved(book, &target); patched != nil {
+						book = patched
+					} else {
+						return errors.New("楼层无法写回原表，请核对楼层列")
+					}
 				}
 				_, e = saveWorkbook(book, c.Mode == "share", c.Mode == "dl")
 				return e
@@ -433,32 +471,53 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		}
 		return w.history()
 	case "scan":
-		w.found = map[string]string{}
+		w.nearby = map[string]string{}
 		items, e := devices.Scan(ctx, id)
 		if e != nil {
 			return e
 		}
 		for _, v := range items {
-			k := normalizedCode(v.Name)
-			if _, ok := w.found[k]; ok {
-				w.found[k] = ""
-			} else {
-				w.found[k] = v.Address
-			}
+			w.nearby[v.Address] = normalizedCode(v.Name)
 		}
-		out["found"] = w.found
+		w.scanTime = time.Now()
+		out["nearby"] = items
+		positions := map[string]string{}
+		for k, l := range f.spots() {
+			positions[k] = l.label(k)
+		}
+		out["positions"] = positions
 		return nil
 	case "run":
+		if time.Since(w.scanTime) > 90*time.Second {
+			return errors.New("蓝牙扫描已过期，请重新扫描")
+		}
 		spots := f.spots()
 		labels := map[string]string{}
 		var addresses []string
-		for _, k := range c.Codes {
-			k = normalizedCode(k)
-			a := w.found[k]
-			l, ok := spots[k]
-			if !ok || l.kind == "位置冲突" || model(k) == "仅登记" || a == "" || labels[a] != "" {
-				return errors.New("范围含未发现、冲突或不支持的设备，请核对后重扫")
+		codes := map[string]string{}
+		if len(c.Codes) != len(c.Rows) {
+			return errors.New("请重新确认设备关联")
+		}
+		seen := map[string]bool{}
+		for i, code := range c.Codes {
+			k := normalizedCode(code)
+			if len(c.Rows[i]) != 2 {
+				return errors.New("请重新扫描")
 			}
+			a := c.Rows[i][0]
+			name, found := w.nearby[a]
+			l, ok := spots[k]
+			if !found || !ok || k == "" || a == "" || l.kind == "位置冲突" || seen[k] || codes[a] != "" {
+				return errors.New("设备或位置重复、已变更或未发现，请重扫")
+			}
+			if _, reserved := spots[name]; reserved && name != k {
+				return errors.New("广播名已对应其他表格设备，请核对")
+			}
+			if c.Rows[i][1] != l.label(k) {
+				return errors.New("位置已变化，请重扫")
+			}
+			seen[k] = true
+			codes[a] = k
 			labels[a] = l.label(k)
 			addresses = append(addresses, a)
 		}
@@ -468,7 +527,7 @@ func (w *workspaceSession) apply(c workspaceCommand, out payload) error {
 		progress, stop := context.WithCancel(ctx)
 		defer stop()
 		go streamWorkspaceProgress(progress, id)
-		reports, e := devices.Provision(ctx, devices.ProvisionRequest{Site: s.ID, ID: id, Batch: true, Addresses: addresses, Labels: labels, RetryOnce: c.Retry, Concurrency: max(1, min(5, c.Conc))})
+		reports, e := devices.Provision(ctx, devices.ProvisionRequest{Site: s.ID, ID: id, Batch: true, TableCodes: codes, Addresses: addresses, Labels: labels, RetryOnce: c.Retry, Concurrency: max(1, min(5, c.Conc))})
 		stop()
 		out["reports"] = reports
 		err := w.history()
@@ -504,13 +563,9 @@ func (w *workspaceSession) editTable(c workspaceCommand) error {
 		return errors.New("表格已变化，请重新打开")
 	}
 	if c.Action == "delete" {
-		updated := slices.Delete(slices.Clone(tables), i, i+1)
-		if err := f.store.save(updated); err != nil {
-			return err
-		}
-		f.tables.Set(updated)
-		_ = os.Remove(filepath.Join(string(f.store), "sources", c.Old+".xlsx"))
-		return nil
+		c.Mode = "trash"
+		c.Codes = []string{c.Old}
+		return f.manage(c)
 	}
 	insertAt := -1
 	if c.Action == "insert" || c.Action == "row" {
@@ -567,11 +622,13 @@ func (w *workspaceSession) editTable(c workspaceCommand) error {
 	if len(c.Rows) == 0 || len(c.Rows) > 20000 {
 		return errors.New("请确认位置数量")
 	}
-	seen := map[string]bool{}
+	seen, allowed := map[string]int{}, map[string]int{}
 	for j, t := range tables {
-		if i != j {
-			for _, r := range t.Slots {
-				seen[normalizedCode(r.Code)] = true
+		for _, r := range t.Slots {
+			k := normalizedCode(r.Code)
+			allowed[k]++
+			if j != i {
+				seen[k]++
 			}
 		}
 	}
@@ -580,10 +637,10 @@ func (w *workspaceSession) editTable(c workspaceCommand) error {
 			return fmt.Errorf("第 %d 个位置缺少房间号", j+1)
 		}
 		key := normalizedCode(row[4])
-		if key != "" && seen[key] {
+		seen[key]++
+		if key != "" && seen[key] > max(1, allowed[key]) {
 			return fmt.Errorf("第 %d 个位置的设备编码重复", j+1)
 		}
-		seen[key] = true
 	}
 	rows := append([][]string{{"楼栋", "楼层", "房间号", "床位号", "设备编码", "设备型号"}}, c.Rows...)
 	book, err := makeRows(name, nil, nil, rows)
@@ -606,6 +663,17 @@ func (w *workspaceSession) editTable(c workspaceCommand) error {
 			if v.building != old.Building || v.floor != old.Floor || v.room != old.Room || v.bed != old.Bed || v.code != old.Code || v.device != old.Model {
 				return errors.New("插行会改变原记录，已取消保存")
 			}
+		}
+	}
+	source, err := f.store.open(tables[i])
+	if err != nil {
+		return err
+	}
+	if keep := preserved(source, book); keep != nil {
+		book = keep
+	} else {
+		if err = f.archive([]savedTable{tables[i]}, "格式转换备份"); err != nil {
+			return err
 		}
 	}
 	updated, err := f.store.put(tables, book, i)

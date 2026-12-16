@@ -101,7 +101,7 @@ class WanchunPreviewDevices : MyGoPlugin {
                         return
                     }
                     reply.success(JSONObject().put("concurrency", settings.optInt("concurrency", 3))
-                        .put("networks",JSONArray(store.networks().keys().asSequence().toList())).put("ssid",settings.optString("ssid")).put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.snapshot()))
+                        .put("networks",JSONArray(store.networks().keys().asSequence().toList())).put("ssid",settings.optString("ssid")).put("retryOnce", settings.optBoolean("retryOnce", true)).put("history", store.history()).put("latest", store.snapshot()))
                 } catch (_: Exception) {
                     reply.failure(PluginFailure("ReadFailed", "无法读取配网设置或历史"))
                 }
@@ -323,7 +323,8 @@ class WanchunPreviewDevices : MyGoPlugin {
         val retry = args.optBoolean("retryOnce")
         val concurrency = args.optInt("concurrency", 1).coerceIn(1, 5)
         val labels = args.optJSONObject("labels") ?: JSONObject()
-        run(operation) { provision(operation, addresses, network, secret, retry, concurrency, labels, store) }
+        val tableCodes = args.optJSONObject("tableCodes") ?: JSONObject()
+        run(operation) { provision(operation, addresses, network, secret, retry, concurrency, labels, tableCodes, store) }
     }
 
     @Suppress("DEPRECATION")
@@ -343,6 +344,7 @@ class WanchunPreviewDevices : MyGoPlugin {
         retryOnce: Boolean,
         concurrency: Int,
         labels: JSONObject,
+        tableCodes: JSONObject,
         store: ProvisionStore,
     ): JSONObject {
         val adapter = operation.activity.getSystemService(BluetoothManager::class.java)?.adapter
@@ -355,7 +357,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             attempt = { address, attempt ->
                 while(operation.paused) kotlinx.coroutines.delay(200)
                 update(address, if (attempt == 1) "正在配网" else "正在重试")
-                store.checkpoint(JSONObject().put("code",discovered[address]).put("label",labels.optString(address))
+                store.checkpoint(JSONObject().put("code", tableCodes.optString(address, discovered[address].orEmpty())).put("label",labels.optString(address))
                     .put("ssid",ssid).put("t",System.currentTimeMillis()).put("ok",false)
                     .put("message","待复查：任务中断或未收到结果"))
                 val device = adapter.getRemoteDevice(address)
@@ -372,7 +374,7 @@ class WanchunPreviewDevices : MyGoPlugin {
             },
             completed = { address, attempts, result ->
                 val record = JSONObject().put("t", System.currentTimeMillis())
-                    .put("code", discovered[address]).put("label", labels.optString(address, discovered[address].orEmpty()))
+                    .put("code", tableCodes.optString(address, discovered[address].orEmpty())).put("label", labels.optString(address, discovered[address].orEmpty()))
                     .put("ssid", ssid).put("ok", result.success).put("attempts", attempts)
                     .put("message", result.message)
                 try {
